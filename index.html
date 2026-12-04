@@ -321,9 +321,8 @@ const SCHEMA = [
     { k: 'plenum', l: 'Vakuumkammer unten (Tiefe)', t: 'rng', min: 0, max: 8, s: 0.5, d: 4, u: 'mm', dp: 1 },
     { k: 'rim', l: 'Rand der Vakuumkammer', t: 'rng', min: 3, max: 15, s: 0.5, d: 5, u: 'mm', dp: 1 },
     { k: 'dimpleDia', l: 'Ø Schraubenloch im Werkzeug (durchgehend)', t: 'rng', min: 1, max: 5, s: 0.1, d: 3, u: 'mm', dp: 1 },
-    { k: 'idx', l: 'Indexlinie für Schaufel-Ausschnitt', t: 'chk', d: true },
-    { k: 'idxH', l: 'Indexlinie Höhe', t: 'rng', min: 0.2, max: 1, s: 0.05, d: 0.4, u: 'mm', dp: 2 },
-    { k: 'idxW', l: 'Indexlinie Breite', t: 'rng', min: 0.4, max: 1.6, s: 0.05, d: 0.8, u: 'mm', dp: 2 },
+    { k: 'idx', l: 'Versatz für Schaufel-Ausschnitt', t: 'chk', d: true },
+    { k: 'idxH', l: 'Versatz Höhe (Ausschnitt erhaben)', t: 'rng', min: 0.1, max: 1.5, s: 0.05, d: 0.3, u: 'mm', dp: 2 },
   ]},
   { sec: 'Ballast & Tarierung', open: false, items: [
     { k: 'ballMat', l: 'Ballastkugeln', t: 'sel', o: Object.entries(BALLS).map(([k, v]) => [k, v[0] + 'kugeln']), d: 'blei' },
@@ -689,9 +688,14 @@ function buildTool(P, X, q) {
   const add = [], sub = [];
   info.idx = [];
   if (P.lip && P.idx) {
-    const lines = indexLines(P, X), r = P.idxW / 2;
-    info.idx = lines;
-    for (const l of lines) add.push(toManifold(tubeGeo(l.map(p => [p[0] - (r - P.idxH), p[1], p[2]]), r, 16)));
+    // Schaufel-Ausschnitt als erhabene Fläche (Versatz wie an der Trennebene): Hüllkurve um idxH aufgedickt,
+    // begrenzt auf den Ausschnitt (Schaufel + Schnittzugabe) → die Kante formt sich in der Hülle als Stufe ab
+    info.idx = indexLines(P, X);
+    const F = lipFrame(P, X), c = P.cutClear + P.sheetT * 0.5;
+    const Pe = Object.assign({}, P, { lipWidth: P.lipWidth + 2 * c, lipThick: P.lipThick + 2 * c, lipLen: P.lipLen + c });
+    const slab = toManifold(lipGeo(Pe, Object.assign({}, F, { root: F.ue + c }), q));
+    const pad = toManifold(envelopeGeo(X, q, P.idxH)).intersect(slab).trimByPlane([1, 0, 0], X.xc + 0.05); // knapp über der Trennebene: keine deckungsgleichen Flächen mit der Stufe
+    add.push(pad);
   }
   const scr = holePts(P, X);
   // Senkungen wie im Innenteil (90°-Kegel) → die Hülle formt sich in die Senkung des Innenteils, der Schraubenkopf liegt bündig
@@ -906,7 +910,7 @@ function syncUI() {
     else if (it.t === 'sel') el.value = String(P[k]); else if (it.t === 'col') el.value = P[k]; else el.checked = !!P[k];
     const ni = el.closest('.row').querySelector('i'); if (ni) ni.textContent = notes[k] || '';
   }
-  const vis = { chamberScale: P.chambers, lipLen: P.lip, lipWidth: P.lip, lipThick: P.lip, lipAngle: P.lip, lipShape: P.lip,  idxH: P.idx && P.lip, idxW: P.idx && P.lip, idx: P.lip, cutClear: P.lip, rim: P.plenum > 0 };
+  const vis = { chamberScale: P.chambers, lipLen: P.lip, lipWidth: P.lip, lipThick: P.lip, lipAngle: P.lip, lipShape: P.lip,  idxH: P.idx && P.lip, idx: P.lip, cutClear: P.lip, rim: P.plenum > 0 };
   for (const k in vis) { const r = document.querySelector(`.row[data-k="${k}"]`); if (r) r.style.display = vis[k] ? '' : 'none'; }
   $('bUndo').disabled = hist.length < 2; $('bRedo').disabled = !fut.length;
   matShell.color.set(P.shellColor);
