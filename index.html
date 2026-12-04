@@ -195,6 +195,7 @@ h3{font-size:11px;font-weight:600;letter-spacing:.14em;text-transform:uppercase;
     <button class="ib" id="tSec" aria-pressed="false">Schnitt</button>
     <span class="secbox" id="secbox"><input type="range" id="secR" min="-1" max="1" step="0.01" value="0" aria-label="Schnittebene"></span>
     <button class="ib" id="tDim" aria-pressed="true">Maße</button>
+    <button class="ib" id="tHooks" aria-pressed="true">Haken</button>
     <button class="ib" id="tSwim" aria-pressed="false">Schwimmen</button>
     <span class="sep"></span>
     <select id="bg" aria-label="Hintergrund"><option value="studio">Studio</option><option value="water">Unterwasser</option></select>
@@ -868,7 +869,7 @@ const matIdx = new THREE.LineBasicMaterial({ color: 0xffa23a });
    10. Zustand & UI
    ===================================================================== */
 let P = defaults(), R = null, PH = null, CK = null, viewMode = 'lure', notes = {};
-let opts = { swim: false, sec: false, dim: true, shell: true, bg: 'studio', secV: 0 };
+let opts = { swim: false, sec: false, dim: true, shell: true, hooks: true, bg: 'studio', secV: 0 };
 const hist = [], fut = [];
 function buildPanel() {
   const host = $('panel'); host.innerHTML = '';
@@ -935,7 +936,54 @@ function setMesh(name, parent, geo, mat, extra = {}) {
   if (extra.cap) { const c = new THREE.Mesh(geo, matCap); c.visible = false; parent.add(c); m.userData.cap = c; }
   return m;
 }
-let idxLines = [], chanLines = [];
+let idxLines = [], chanLines = [], hookGroup = null;
+// Angedeutete Drillinge mit Sprengring (nur Vorschau, nicht im Export)
+const matSteel = new THREE.MeshStandardMaterial({ color: 0xa9afb8, metalness: 1, roughness: 0.28 });
+const matRing = new THREE.MeshStandardMaterial({ color: 0x8d939c, metalness: 1, roughness: 0.35 });
+function trebleHook(len, wire) {
+  const g = new THREE.Group(), tube = (pts, r) => new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts), 40, r, 10, false), matSteel);
+  const eyeR = len * 0.07, shank = len * 0.62;
+  const eye = new THREE.Mesh(new THREE.TorusGeometry(eyeR, wire, 10, 28), matSteel); eye.position.y = -eyeR; g.add(eye);
+  g.add(tube([new THREE.Vector3(0, -eyeR * 2, 0), new THREE.Vector3(0, -shank, 0)], wire * 1.15));
+  const prof = [[0, 0], [0.02, -0.07], [0.1, -0.15], [0.21, -0.15], [0.28, -0.06], [0.29, 0.07], [0.26, 0.19]];
+  for (let k = 0; k < 3; k++) {
+    const a = k * 2 * Math.PI / 3, c = Math.cos(a), sn = Math.sin(a);
+    const pts = prof.map(([r, y]) => new THREE.Vector3(r * len * c, -shank + y * len, r * len * sn));
+    g.add(tube(pts, wire));
+    const tip = pts[pts.length - 1], prev = pts[pts.length - 2], dir = tip.clone().sub(prev).normalize();
+    const cone = new THREE.Mesh(new THREE.ConeGeometry(wire * 1.25, len * 0.07, 10), matSteel);
+    cone.position.copy(tip).addScaledVector(dir, len * 0.025); cone.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir); g.add(cone);
+    const barb = new THREE.Mesh(new THREE.ConeGeometry(wire * 0.8, len * 0.06, 8), matSteel); // Widerhaken nach innen
+    const inward = new THREE.Vector3(-c, 0, -sn), bd = dir.clone().multiplyScalar(-0.55).add(inward).normalize();
+    barb.position.copy(tip).addScaledVector(bd, len * 0.03).addScaledVector(dir, -len * 0.02); barb.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), bd.clone().negate()); g.add(barb);
+  }
+  g.traverse(o => { if (o.isMesh) o.castShadow = true; });
+  return g;
+}
+function buildHooks(off) {
+  if (hookGroup) { hookGroup.parent.remove(hookGroup); hookGroup.traverse(o => { if (o.isMesh) o.geometry.dispose(); }); }
+  hookGroup = new THREE.Group(); hookGroup.position.copy(off); lureModel.add(hookGroup);
+  const X = R.X, P_ = R.P, paths = R.info.paths, anchors = [];
+  const len = clamp(P_.L * 0.19, 9, 40), wire = clamp(len * 0.028, 0.3, 1.1), ringR = len * 0.13;
+  if (P_.branch && paths[1]) { const e = paths[1][paths[1].length - 1], st = stationAt(X.iz(e[2])); anchors.push([X.xc, X.y(st[1]) - 0.4, e[2]]); }
+  { const zt = X.z0 + (R.info.tailTrim || 0), p = paths[0]; let k = 0; while (k < p.length - 2 && p[k + 1][2] < zt) k++; anchors.push([X.xc, p[k][1], zt - 0.6]); }
+  const n = Math.min(+P_.hooks || 0, anchors.length);
+  // Draht-Ösen an allen Austritten, Haken nach Anzahl (Schwanz zuerst, dann Bauch)
+  const order = anchors.length > 1 ? [anchors[1], anchors[0]] : anchors;
+  order.forEach((a, i) => {
+    const tail = a === anchors[anchors.length - 1], eyeR = wire * 2.6;
+    const eye = new THREE.Mesh(new THREE.TorusGeometry(eyeR, wire * 0.8, 10, 24), matSteel); // Drahtöse
+    eye.position.set(a[0], a[1] - (tail ? 0 : eyeR * 0.6), a[2] - (tail ? eyeR : 0)); eye.rotation.y = tail ? 0 : Math.PI / 2; if (tail) eye.rotation.x = Math.PI / 2; hookGroup.add(eye);
+    if (i >= n) return;
+    const top = eye.position.clone().add(new THREE.Vector3(0, -eyeR, tail ? -eyeR * 0.3 : 0));
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(ringR, wire * 0.9, 10, 32), matRing); // Sprengring
+    ring.position.copy(top).add(new THREE.Vector3(0, -ringR + wire, 0)); ring.rotation.y = tail ? Math.PI / 2 : 0; hookGroup.add(ring);
+    const h = trebleHook(len, wire); h.position.copy(ring.position).add(new THREE.Vector3(0, -ringR + wire, 0)); h.rotation.y = tail ? 0.5 : 0.15; hookGroup.add(h);
+  });
+  { const p = paths[0], e = p[p.length - 2], eyeR = wire * 3; // Schnuröse an der Nase
+    const ne = new THREE.Mesh(new THREE.TorusGeometry(eyeR, wire * 0.8, 10, 24), matSteel); ne.position.set(X.xc, e[1], X.z1 + eyeR * 0.9); ne.rotation.y = Math.PI / 2; hookGroup.add(ne); }
+  hookGroup.visible = opts.hooks;
+}
 function render3D() {
   const X = R.X;
   lureModel.position.set(0, 0, 0);
@@ -945,6 +993,7 @@ function render3D() {
   const shell = setMesh('shell', lureModel, R.shellGeo, matShell, { shadow: false }); shell.position.copy(off); shell.renderOrder = 2;
   // Drahtkanal als Linie (sichtbar durch die Kammern)
   for (const l of chanLines) l.parent.remove(l); chanLines = [];
+  buildHooks(off);
   for (const p of R.info.paths) { const l = new THREE.Line(new THREE.BufferGeometry().setFromPoints(p.map(q => new THREE.Vector3(...q))), new THREE.LineDashedMaterial({ color: 0xff8a2a, dashSize: 2, gapSize: 1.2 })); l.computeLineDistances(); l.position.copy(off); lureModel.add(l); chanLines.push(l); }
   // Werkzeug
   const T = R.info.tool;
@@ -1152,6 +1201,7 @@ $('vLure').onclick = () => { viewMode = 'lure'; setPressed('vLure', 1); setPress
 $('vTool').onclick = () => { viewMode = 'tool'; setPressed('vLure', 0); setPressed('vTool', 1); opts.swim = false; setPressed('tSwim', 0); resetSwim(); applyView(true); applyClip(); };
 $('bg').onchange = e => { opts.bg = e.target.value; applyView(false); };
 $('tShell').onclick = () => { opts.shell = !opts.shell; setPressed('tShell', opts.shell); applyView(false); };
+$('tHooks').onclick = () => { opts.hooks = !opts.hooks; setPressed('tHooks', opts.hooks); if (hookGroup) hookGroup.visible = opts.hooks; frame = true; };
 $('tSwim').onclick = () => { opts.swim = !opts.swim; setPressed('tSwim', opts.swim); if (!opts.swim) resetSwim(); if (opts.swim && viewMode !== 'lure') $('vLure').click(); };
 $('tSec').onclick = () => { opts.sec = !opts.sec; setPressed('tSec', opts.sec); $('secbox').classList.toggle('on', opts.sec); applyClip(); };
 $('secR').oninput = e => { opts.secV = +e.target.value; applyClip(); };
