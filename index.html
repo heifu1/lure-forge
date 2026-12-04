@@ -356,6 +356,9 @@ function enforce(P) {
    die Interpolation (Catmull-Rom) liefert eine glatte Fläche.
    ===================================================================== */
 const ST = TPL.st, NV = TPL.N, SZ0 = ST[0][0], SDZ = ST[1][0] - ST[0][0], SZN = ST[ST.length - 1][0];
+// Rücken- und Bauchlinie runden: die vermessenen g-Werte fallen an den Polen ab (Streifschuss der Messstrahlen) → spitzer Grat.
+// Konstantes g zum Pol ergibt einen runden Scheitel (Radius ≈ g²/2H, hier ca. 3 mm).
+for (const s of ST) { for (let k = 0; k < 3; k++) s[3 + k] = Math.max(s[3 + k], s[3 + 3]); for (let k = NV - 3; k < NV; k++) s[3 + k] = Math.max(s[3 + k], s[3 + NV - 4]); }
 const NOSE_CAP = TPL.Z1 - SZN; // gerundete Nasenkappe
 const cr = (p0, p1, p2, p3, t) => 0.5 * (2 * p1 + (-p0 + p2) * t + (2 * p0 - 5 * p1 + 4 * p2 - p3) * t * t + (-p0 + 3 * p1 - 3 * p2 + p3) * t * t * t);
 function stationAt(Zt) {
@@ -401,8 +404,15 @@ function envSections(X, q, off = 0) {
     return { z: X.z(Zt), pts };
   };
   for (let i = 0; i <= nz; i++) out.push(sec(SZ0 + (SZN - SZ0) * i / nz, 1));
-  const capL = NOSE_CAP * X.sL, n = 6;
-  for (let k = 1; k <= n; k++) { const a = (k / (n + 0.25)) * Math.PI / 2, sec2 = sec(SZN, Math.cos(a)); sec2.z = X.z(SZN) + capL * Math.sin(a) / Math.sin((n / (n + 0.25)) * Math.PI / 2); out.push(sec2); }
+  // Nasenkappe tangential an den Körper anschließen (vorher: Knick am Kappenbeginn → sichtbarer Ring)
+  // Profil (z, Skalierung) als kubische Bézierkurve: Start mit der Verjüngung des Körpers, Ende senkrecht (runde Spitze)
+  const capL = NOSE_CAP * X.sL, n = Math.max(8, Math.ceil(capL / q.dz) + 4);
+  const size = Zt => { const s = stationAt(Zt), h = s[2] - s[1]; let m = 0; for (let j = 1; j < NV - 1; j++) { const v = (1 - Math.cos(Math.PI * j / (NV - 1))) / 2; m = Math.max(m, gAt(s, v) * Math.sqrt(v * (1 - v))); } return [h * X.sH, m * X.sW]; };
+  const s1 = size(SZN), s0 = size(SZN - 1), dz1 = X.sL;
+  const sl = clamp(((s1[0] - s0[0]) / s1[0] + (s1[1] - s0[1]) / s1[1]) / 2 / dz1, -0.6 / capL, 0); // relative Verjüngung pro mm
+  const c1 = capL * 0.42, B = [[0, 1], [c1, 1 + sl * c1], [capL, 0.5], [capL, 0]];
+  const bez = t => { const u = 1 - t; return [0, 1].map(i => u * u * u * B[0][i] + 3 * u * u * t * B[1][i] + 3 * u * t * t * B[2][i] + t * t * t * B[3][i]); };
+  for (let k = 1; k <= n; k++) { const t = 0.985 * Math.sin((k / n) * Math.PI / 2), [dz, sc] = bez(t), sec2 = sec(SZN, Math.max(sc, 0.02)); sec2.z = X.z(SZN) + dz; out.push(sec2); }
   return out;
 }
 
@@ -571,6 +581,18 @@ function windowPolys(P, X) {
   });
 }
 
+// Schwanzspitze: dort, wo der Kanal dicker als der Körper ist, würde er die Spitze zerfransen.
+// Innenteil, Werkzeugform und Hülle enden plan an dieser Stelle → Kanal tritt mittig aus, Draht lässt sich einkleben.
+function tailCut(P, X) {
+  const p = channelPaths(P, X)[0], rc = P.chanDia / 2, wall = 0.5;
+  for (let z = X.z0; z < X.z0 + 30; z += 0.1) {
+    let k = 0; while (k < p.length - 2 && p[k + 1][2] < z) k++;
+    const a0 = p[k], a1 = p[k + 1], t = clamp((z - a0[2]) / ((a1[2] - a0[2]) || 1), 0, 1), yc = a0[1] + (a1[1] - a0[1]) * t;
+    const st = stationAt(X.iz(z)), yB = X.y(st[1]), yT = X.y(st[2]);
+    if (yT - yc >= rc + wall && yc - yB >= rc + wall && X.w(yc, z) >= rc + wall) return z;
+  }
+  return X.z0;
+}
 function buildInner(P, X, q) {
   const info = {};
   const E = toManifold(envelopeGeo(X, q));
@@ -584,6 +606,8 @@ function buildInner(P, X, q) {
     body = M.union([body, lip.trimByPlane([0, F.d[1], F.d[2]], dC), lip.intersect(E)]);
   }
   const paths = channelPaths(P, X), rc = P.chanDia / 2;
+  // Schwanzspitze plan abschneiden (siehe tailCut)
+  const zt = tailCut(P, X); info.tailTrim = zt - X.z0; if (zt > X.z0 + 0.05) body = body.trimByPlane([0, 0, 1], zt);
   info.dispVol = body.volume();
   const winPolys = P.chambers ? windowPolys(P, X) : [], wx0 = X.xc - P.W, wx1 = X.xc + P.W, cuts = [];
   info.chamberVol = 0;
@@ -655,6 +679,7 @@ function buildTool(P, X, q) {
     return r;
   });
   let form = toManifold(loftRings(rings));
+  const ztc = tailCut(P, X); info.tailCut = ztc; if (ztc > X.z0 + 0.05) form = form.trimByPlane([0, 0, 1], ztc); // Form endet plan wie das Innenteil
   const add = [], sub = [];
   info.idx = [];
   if (P.lip && P.idx) {
@@ -712,12 +737,19 @@ function displayGeo(g) {
   for (const l of map.values()) for (const i of l) { let x = 0, y = 0, z = 0; for (const j of l) { if (nr[i] * nr[j] + nr[i + 1] * nr[j + 1] + nr[i + 2] * nr[j + 2] > 0.766) { x += nr[j]; y += nr[j + 1]; z += nr[j + 2]; } } const len = Math.hypot(x, y, z) || 1; out[i] = x / len; out[i + 1] = y / len; out[i + 2] = z / len; }
   ng.setAttribute('normal', new THREE.BufferAttribute(out, 3)); return ng;
 }
+// Hülle (Vorschau): Hüllkurve + Folienstärke, hinten offen an der Schnittkante
+function shellPreview(P, X, q) {
+  const zt = tailCut(P, X), g0 = envelopeGeo(X, q, P.sheetT); if (zt <= X.z0 + 0.05) return g0;
+  const g = toGeo(toManifold(g0).trimByPlane([0, 0, 1], zt)), p = g.attributes.position.array, ix = g.index.array, keep = [];
+  for (let i = 0; i < ix.length; i += 3) { const a = ix[i], b = ix[i + 1], c = ix[i + 2]; if (Math.abs(p[a * 3 + 2] - zt) < 1e-3 && Math.abs(p[b * 3 + 2] - zt) < 1e-3 && Math.abs(p[c * 3 + 2] - zt) < 1e-3) continue; keep.push(a, b, c); }
+  g.setIndex(keep); return g;
+}
 function buildAll(P, quality = 'norm') {
   const X = makeXf(P), q = RES[quality];
   const t0 = performance.now();
   const A = buildInner(P, X, q);
   const B = buildTool(P, X, q);
-  const res = { P, X, q: quality, info: Object.assign({}, A.info, { tool: B.info }), innerGeo: toGeo(A.inner.simplify(0.002)), toolGeo: toGeo(B.tool.simplify(0.002)), shellGeo: envelopeGeo(X, q, P.sheetT) };
+  const res = { P, X, q: quality, info: Object.assign({}, A.info, { tool: B.info }), innerGeo: toGeo(A.inner.simplify(0.002)), toolGeo: toGeo(B.tool.simplify(0.002)), shellGeo: shellPreview(P, X, q) };
   res.innerOK = closedMesh(res.innerGeo); res.toolOK = closedMesh(res.toolGeo);
   freeAll();
   res.ms = performance.now() - t0;
