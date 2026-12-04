@@ -319,8 +319,7 @@ const SCHEMA = [
     { k: 'vacPitch', l: 'Lochraster', t: 'rng', min: 6, max: 20, s: 0.5, d: 10, u: 'mm', dp: 1 },
     { k: 'plenum', l: 'Vakuumkammer unten (Tiefe)', t: 'rng', min: 0, max: 8, s: 0.5, d: 4, u: 'mm', dp: 1 },
     { k: 'rim', l: 'Rand der Vakuumkammer', t: 'rng', min: 3, max: 15, s: 0.5, d: 5, u: 'mm', dp: 1 },
-    { k: 'dimples', l: 'Vakuumbohrung in den Senkungen', t: 'chk', d: true },
-    { k: 'dimpleDia', l: 'Ø Markierbohrung', t: 'rng', min: 1, max: 5, s: 0.1, d: 3, u: 'mm', dp: 1 },
+    { k: 'dimpleDia', l: 'Ø Schraubenloch im Werkzeug (durchgehend)', t: 'rng', min: 1, max: 5, s: 0.1, d: 3, u: 'mm', dp: 1 },
     { k: 'idx', l: 'Indexlinie für Schaufel-Ausschnitt', t: 'chk', d: true },
     { k: 'idxH', l: 'Indexlinie Höhe', t: 'rng', min: 0.2, max: 1, s: 0.05, d: 0.4, u: 'mm', dp: 2 },
     { k: 'idxW', l: 'Indexlinie Breite', t: 'rng', min: 0.4, max: 1.6, s: 0.05, d: 0.8, u: 'mm', dp: 2 },
@@ -694,8 +693,6 @@ function buildTool(P, X, q) {
   const scr = screwPts(X);
   // Senkungen wie im Innenteil (90°-Kegel) → die Hülle formt sich in die Senkung des Innenteils, der Schraubenkopf liegt bündig
   if (P.screws) for (const s of scr) { const rb = P.boreDia / 2, R = P.cskDia / 2, dcs = R - rb; sub.push(M.cylinder(dcs + 2, rb, R + 2, 64).rotate([0, 90, 0]).translate([X.xc + s.xs - dcs, s.y, s.z])); }
-  // Bohrung durch die Senkung bis in die Vakuumkammer: zieht die Folie in die Senkung und markiert die Bohrstelle
-  if (P.screws && P.dimples) for (const s of scr) sub.push(cylX(X.xc - ph - T - 1, X.xc + s.xs + 3, P.dimpleDia / 2, P.dimpleDia / 2, s.y, s.z, 32));
   if (add.length) form = M.union([form, ...add]);
   if (sub.length) form = form.subtract(M.union(sub));
   // → Werkzeugkoordinaten (wie Werkzeug_v3: X hoch, Y quer, Z längs)
@@ -722,7 +719,13 @@ function buildTool(P, X, q) {
     holes.push(M.cylinder(T + 2, r, r, 24).rotate([0, 90, 0]).translate([-1, y, z])); nh++;
   }
   if (holes.length) plate = plate.subtract(M.union(holes));
-  const tool = M.union([plate, f1, f2]);
+  let tool = M.union([plate, f1, f2]);
+  // Schraubenlöcher: durch Senkung, Sockel und Grundplatte bis ganz nach unten (zieht die Folie in die Senkung, markiert die Bohrstelle)
+  if (P.screws) {
+    const sh = [];
+    for (const s of scr) { const c = cylX(X.xc - ph - T - 2, X.xc + s.xs + 3, P.dimpleDia / 2, P.dimpleDia / 2, s.y, s.z, 32); sh.push(c.transform(Array.from(m1.elements)), c.transform(Array.from(m2.elements))); }
+    tool = tool.subtract(M.union(sh));
+  }
   info.holes = nh; info.toolVol = tool.volume();
   return { tool, info };
 }
@@ -900,7 +903,7 @@ function syncUI() {
     else if (it.t === 'sel') el.value = String(P[k]); else if (it.t === 'col') el.value = P[k]; else el.checked = !!P[k];
     const ni = el.closest('.row').querySelector('i'); if (ni) ni.textContent = notes[k] || '';
   }
-  const vis = { chamberScale: P.chambers, lipLen: P.lip, lipWidth: P.lip, lipThick: P.lip, lipAngle: P.lip, lipShape: P.lip, boreDia: P.screws, cskDia: P.screws, boreDepth: P.screws, dimples: P.screws, dimpleDia: P.screws && P.dimples, idxH: P.idx && P.lip, idxW: P.idx && P.lip, idx: P.lip, cutClear: P.lip, rim: P.plenum > 0 };
+  const vis = { chamberScale: P.chambers, lipLen: P.lip, lipWidth: P.lip, lipThick: P.lip, lipAngle: P.lip, lipShape: P.lip, boreDia: P.screws, cskDia: P.screws, boreDepth: P.screws, dimpleDia: P.screws, idxH: P.idx && P.lip, idxW: P.idx && P.lip, idx: P.lip, cutClear: P.lip, rim: P.plenum > 0 };
   for (const k in vis) { const r = document.querySelector(`.row[data-k="${k}"]`); if (r) r.style.display = vis[k] ? '' : 'none'; }
   $('bUndo').disabled = hist.length < 2; $('bRedo').disabled = !fut.length;
   matShell.color.set(P.shellColor);
@@ -1117,7 +1120,7 @@ function guideHTML(standalone) {
   <li>Folie erhitzen und über beide Formen ziehen. Die Formen sind die linke und rechte Hüllenhälfte (gespiegelt).</li>
   <li>Die Sockelkante (Trennebene, ${fmt(P_.pedH, 1)} mm über der Platte) ist die Beschnittlinie: Hülle dort entlang abschneiden.</li>
   ${P_.lip && P_.idx ? `<li>Die abgeformte <b>Indexlinie</b> zeigt den Ausschnitt für die Schaufel (inkl. ${fmt(P_.cutClear, 1)} mm Schnittspiel): entlang der Linie ausschneiden.</li>` : ''}
-  ${P_.screws && P_.dimples ? '<li>Die Senkungen formen sich in der Hülle ab; in ihrer Mitte markiert die Vakuumbohrung die Bohrstelle – dort vorbohren.</li>' : ''}</ol>
+  ${P_.screws ? '<li>Die Senkungen formen sich in der Hülle ab; in ihrer Mitte markiert die durchgehende Bohrung des Werkzeugs die Bohrstelle – dort vorbohren.</li>' : ''}</ol>
   <h2>Montage &amp; Tarierung</h2><ol>
   <li>Draht vom Schwanz durch den Kanal zur Nase fädeln, ${P_.branch ? 'Bauchöse über den Abzweig herausführen, ' : ''}Ösen biegen (Schnuröse an der Nase, Haken an Bauch und Schwanz).</li>
   <li>Bleikugeln in die Kammern legen und im Wasserglas austarieren: Startwerte ${ph.rows.map(r => `${r[0]}: ${r[2]} Kugeln`).join(' · ')}. Kugeln mit einem Tropfen Kleber oder Silikon fixieren.</li>
