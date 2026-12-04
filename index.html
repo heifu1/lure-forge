@@ -313,6 +313,7 @@ const SCHEMA = [
     { k: 'plateT', l: 'Plattendicke', t: 'rng', min: 6, max: 20, s: 0.5, d: 10, u: 'mm', dp: 1 },
     { k: 'pedH', l: 'Sockelhöhe bis Trennebene', t: 'rng', min: 3, max: 30, s: 0.5, d: 13, u: 'mm', dp: 1 },
     { k: 'draft', l: 'Formschräge Sockel', t: 'rng', min: 0, max: 10, s: 0.5, d: 5, u: '°', dp: 1 },
+    { k: 'ledge', l: 'Index-Versatz (Stufe Teil → Auslauf)', t: 'rng', min: 0, max: 1.5, s: 0.05, d: 0.3, u: 'mm', dp: 2 },
     { k: 'formGap', l: 'Abstand der Formen (Mitte–Mitte)', t: 'rng', min: 30, max: 200, s: 0.5, d: 84.7, u: 'mm', dp: 1 },
     { k: 'vacDia', l: 'Vakuumbohrung-Ø', t: 'rng', min: 1.5, max: 6, s: 0.1, d: 4, u: 'mm', dp: 1 },
     { k: 'vacPitch', l: 'Lochraster', t: 'rng', min: 6, max: 20, s: 0.5, d: 10, u: 'mm', dp: 1 },
@@ -665,7 +666,7 @@ function buildTool(P, X, q) {
   const secs = envSections(X, q);
   const yb = Math.min(...secs.map(s => s.pts[0][1])), yt = Math.max(...secs.map(s => s.pts[s.pts.length - 1][1]));
   const needL = (X.z1 - X.z0) + 2 * Math.max(8, P.rim + 3), Lp = Math.max(P.plateL, needL);
-  const footH = yt - yb + 2 * off;
+  const footH = yt - yb + 2 * off + 2 * Math.max(0, +P.ledge || 0);
   const needW = P.formGap + footH + 2 * Math.max(8, P.rim + 3), Wp = Math.max(P.plateW, needW);
   info.Lp = Lp; info.Wp = Wp; info.grown = Lp > P.plateL + 0.01 || Wp > P.plateW + 0.01; info.overlap = P.formGap < footH + 2;
   // Form = rechte Hälfte der Hüllkurve + Sockel mit Formschräge, als EIN Loft (keine Boolesche Naht)
@@ -673,9 +674,12 @@ function buildTool(P, X, q) {
   const rings = secs.map((S, i) => {
     const r = S.pts.map(([w, y]) => [X.xc + w, y, S.z]);           // Bauch → Rücken über die rechte Flanke
     const sc = i >= secs.length - 6 ? S.pts[S.pts.length - 1][1] - S.pts[0][1] : 1;
-    const yT = S.pts[S.pts.length - 1][1], yB = S.pts[0][1], o = off;
-    r.push([xb, yT + o, S.z], [xb, yB - o, S.z]);                       // Sockel: Rücken-Wand runter, Boden, Bauch-Wand hoch
-    foot.push([S.z, yT + o], [S.z, yB - o]);
+    const yT = S.pts[S.pts.length - 1][1], yB = S.pts[0][1], o = off, e = Math.max(0, +P.ledge || 0);
+    // Index-Versatz wie Werkzeug_v3: an der Trennebene eine flache Stufe (e) zwischen Teilkontur und Auslauf → Schnittkante der Hülle
+    if (e > 0.01) r.push([X.xc, yT + e, S.z]);
+    r.push([xb, yT + e + o, S.z], [xb, yB - e - o, S.z]);               // Sockel: Rücken-Wand runter, Boden, Bauch-Wand hoch
+    if (e > 0.01) r.push([X.xc, yB - e, S.z]);
+    foot.push([S.z, yT + e + o], [S.z, yB - e - o]);
     return r;
   });
   let form = toManifold(loftRings(rings));
