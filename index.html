@@ -839,10 +839,7 @@ function buildTool(P, X, q) {
     holes.push(M.cylinder(T + 2, r, r, 24).rotate([0, 90, 0]).translate([-1, y, z])); nh++;
   }
   if (holes.length) plate = plate.subtract(M.union(holes));
-  // Teile markieren (Herkunfts-ID) → Darstellung: Grundplatte dunkel, linke/rechte Form hell
-  const plO = plate.asOriginal(), f1O = f1.asOriginal(), f2O = f2.asOriginal();
-  info.partIDs = { [plO.originalID()]: 0, [f1O.originalID()]: 1, [f2O.originalID()]: 2 };
-  let tool = M.union([plO, f1O, f2O]);
+  let tool = M.union([plate, f1, f2]);
   // Schraubenlöcher: durch Senkung, Sockel und Grundplatte bis ganz nach unten (zieht die Folie in die Senkung, markiert die Bohrstelle)
   if (scr.length) {
     const sh = [];
@@ -916,9 +913,8 @@ function buildAll(P, quality = 'norm') {
   const t0 = performance.now();
   const A = buildInner(P, X, q);
   const B = buildTool(P, X, q);
-  const toolS = B.tool.simplify(0.002);
   const col = P.colorOn && A.info.pieces ? assembleColored(A.info.pieces, A.info.innerID) : null;
-  const res = { P, X, q: quality, info: Object.assign({}, A.info, { tool: B.info }), innerGeo: col ? col.geo : toGeo(A.inner.simplify(0.002)), toolGeo: toGeo(toolS), shellGeos: shellPreview(P, X, q) };
+  const res = { P, X, q: quality, info: Object.assign({}, A.info, { tool: B.info }), innerGeo: col ? col.geo : toGeo(A.inner.simplify(0.002)), toolGeo: toGeo(B.tool.simplify(0.002)), shellGeos: shellPreview(P, X, q) };
   res.innerOK = closedMesh(res.innerGeo); res.toolOK = closedMesh(res.toolGeo);
   if (col) {
     const used = [0, 0, 0, 0, 0, 0]; for (const z of col.triZone) used[z] = 1;
@@ -926,9 +922,6 @@ function buildAll(P, quality = 'norm') {
     if (quality === 'export') res.pieceGeos = A.info.pieces.map(([zn, m]) => ({ zn, geo: toGeo(m) }));
   }
   delete res.info.pieces;
-  { const me = toolS.getMesh(), tz = new Uint8Array(me.triVerts.length / 3), ids = B.info.partIDs || {};
-    for (let r = 0; r < me.runOriginalID.length; r++) { const zn = ids[me.runOriginalID[r]] ?? 0; for (let t = me.runIndex[r] / 3; t < me.runIndex[r + 1] / 3; t++) tz[t] = zn; }
-    res.triTool = tz; }
   freeAll();
   res.ms = performance.now() - t0;
   return res;
@@ -1026,7 +1019,6 @@ const partG = new THREE.BufferGeometry(); { const a = []; for (let i = 0; i < 50
 const particles = new THREE.Points(partG, new THREE.PointsMaterial({ color: 0xaee8ff, size: 1.4, transparent: true, opacity: 0.5, depthWrite: false })); particles.visible = false; scene.add(particles);
 const clipPlane = new THREE.Plane(new THREE.Vector3(0, 0, -1), 0);
 const matInner = new THREE.MeshPhysicalMaterial({ color: 0xa3a7b0, roughness: 0.45, clearcoat: 0.25, clearcoatRoughness: 0.4 });
-const matToolCol = new THREE.MeshPhysicalMaterial({ color: 0xffffff, vertexColors: true, roughness: 0.55, metalness: 0.0, clearcoat: 0.1 });
 const matInnerCol = new THREE.MeshPhysicalMaterial({ color: 0xffffff, vertexColors: true, roughness: 0.5, clearcoat: 0.25, clearcoatRoughness: 0.4 });
 // Farbzonen in der Vorschau (ohne Neuberechnung der Geometrie)
 function recolorInner() {
@@ -1247,15 +1239,7 @@ function render3D() {
   if (false) for (const p of R.info.paths) { const l = new THREE.Line(new THREE.BufferGeometry().setFromPoints(p.map(q => new THREE.Vector3(...q))), new THREE.LineDashedMaterial({ color: 0xff8a2a, dashSize: 2, gapSize: 1.2 })); l.computeLineDistances(); l.position.copy(off); lureModel.add(l); chanLines.push(l); }
   // Werkzeug
   const T = R.info.tool;
-  const tg = displayGeo(R.toolGeo);
-  if (R.triTool) { // Grundplatte / Form links / Form rechts farblich getrennt
-    const cs = [new THREE.Color(0x3e4149), new THREE.Color(0xaab3bf), new THREE.Color(0xbfb4a8)].map(c => c.convertSRGBToLinear()), a = new Float32Array(tg.attributes.position.count * 3);
-    for (let t = 0; t < R.triTool.length; t++) { const c = cs[R.triTool[t]] || cs[0]; for (let v = 0; v < 3; v++) { const o = (t * 3 + v) * 3; a[o] = c.r; a[o + 1] = c.g; a[o + 2] = c.b; } }
-    tg.setAttribute('color', new THREE.BufferAttribute(a, 3));
-  }
-  const tool = setMesh('tool', toolModel, tg, R.triTool ? matToolCol : matTool); tool.position.set(0, -T.Wp / 2, -T.Lp / 2);
-  // tiefgezogene Folie auf beiden Formen (Hülle-Schalter): rechte Hüllenhälfte in die Lage von Form 1 und Form 2 gebracht
-  ['toolShell1', 'toolShell2'].forEach((nm, i) => { const g = R.shellGeos[1].clone().applyMatrix4(i ? T.m2 : T.m1); g.computeVertexNormals(); const m = setMesh(nm, toolModel, displayGeo(g), matShell, { shadow: false }); m.position.copy(tool.position); m.renderOrder = 2; });
+  const tool = setMesh('tool', toolModel, displayGeo(R.toolGeo), matTool); tool.position.set(0, -T.Wp / 2, -T.Lp / 2);
   for (const l of idxLines) l.parent.remove(l); idxLines = [];
   for (const m of [T.m1, T.m2]) for (const line of T.idx) {
     const pts = line.map(p => new THREE.Vector3(p[0] + P.idxH + 0.05, p[1], p[2]).applyMatrix4(m));
@@ -1266,7 +1250,7 @@ function render3D() {
 function applyView(reframe) {
   const lure = viewMode === 'lure';
   lureRoot.visible = lure; toolRoot.visible = !lure; dimGroup.visible = lure && opts.dim; $('lbl').style.display = lure && opts.dim ? '' : 'none';
-  for (const nm of ['shellL', 'shellR', 'toolShell1', 'toolShell2']) if (meshes[nm]) meshes[nm].visible = opts.shell;
+  for (const nm of ['shellL', 'shellR']) if (meshes[nm]) meshes[nm].visible = opts.shell;
   for (const l of chanLines) l.visible = true;
   scene.background = BG[opts.bg]; scene.fog = opts.bg === 'water' ? new THREE.FogExp2(0x0c4a5e, 0.0022) : null;
   particles.visible = opts.bg === 'water' && lure; grid.visible = opts.bg === 'studio';
