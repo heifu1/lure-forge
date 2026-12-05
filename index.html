@@ -1083,25 +1083,33 @@ function trebleHook(len, wire) {
   g.traverse(o => { if (o.isMesh) o.castShadow = true; });
   return g;
 }
-// Senkkopf-Innensechskantschrauben (ISO 10642-Art) – nur wenn „Schraubenlöcher“ aktiv, beidseitig
-// Kopf Ø ≈ 2 × Gewinde-Ø, sitzt im 90°-Kegel so tief, wie die Senkung breiter ist als der Kopf
+// Senkschrauben M3 DIN 7991 / ISO 10642, Edelstahl A2 – nur wenn „Schraubenlöcher“ aktiv, beidseitig
+// Kopf Ø 6 mm, 90°-Senkkopf, Innensechskant SW 2; Gesamtlänge = größte Normlänge, die in Senkung + Bohrtiefe passt
+const M3 = { d: 3, dk: 6, s: 2, t: 1.1, pitch: 0.5, lens: [5, 6, 8, 10, 12, 16, 20] };
+function screwSpec(P_) {
+  const top = -(P_.cskDia / 2 - M3.dk / 2) + P_.sheetT * Math.SQRT2;   // Kopfoberkante relativ zur Innenteil-Oberfläche (sitzt auf der Hülle im Kegel)
+  const room = P_.boreDepth + top;                                     // von Kopfoberkante bis Bohrungsgrund
+  const L = M3.lens.filter(l => l <= room).pop() || M3.lens[0];
+  return { L, top, n: holePts(P_, R.X).length * 2 };
+}
 let screwGroup = null;
 function buildScrews(off) {
   if (screwGroup) { screwGroup.parent.remove(screwGroup); screwGroup.traverse(o => { if (o.isMesh) o.geometry.dispose(); }); }
   screwGroup = new THREE.Group(); screwGroup.position.copy(off); lureModel.add(screwGroup);
   const P_ = R.P, X = R.X; if (!P_.screws) return;
-  const d = clamp(P_.boreDia * 1.15, 1.6, 4), r = d / 2, Rh = Math.min(d, P_.cskDia / 2 - 0.1), hh = Rh - r, Ls = P_.boreDepth + 0.5;
-  const sink = Math.max(0, P_.cskDia / 2 - Rh) + P_.sheetT; // Kopf liegt unter der Hüllenoberfläche im Kegel
-  const prof = [[0, 0], [Rh, 0], [r, hh], [r, Ls - r * 0.6], [r * 0.3, Ls], [0, Ls]].map(([a, b]) => new THREE.Vector2(a, b));
-  const lathe = new THREE.LatheGeometry(prof, 32), sw = d * 0.45; // Schlüsselweite Innensechskant
-  const hex = new THREE.CylinderGeometry(sw / Math.sqrt(3), sw / Math.sqrt(3), Math.min(hh * 0.9, d * 0.5), 6);
+  const sp = screwSpec(P_), r = M3.d / 2, Rh = M3.dk / 2, hh = Rh - r, L = sp.L, pr = [[0, 0], [Rh, 0], [Rh, 0.08], [r, hh]];
+  for (let y = hh + 0.15; y < L - 0.4; y += M3.pitch) pr.push([r * 0.86, y], [r, y + M3.pitch * 0.5]); // Gewinde angedeutet
+  pr.push([r * 0.86, L - 0.1], [r * 0.6, L], [0, L]);
+  const lathe = new THREE.LatheGeometry(pr.map(([a, b]) => new THREE.Vector2(a, b)), 32), so = M3.s / Math.sqrt(3);
+  const hex = new THREE.CylinderGeometry(so, so * 0.85, M3.t, 6);
   for (const h of holePts(P_, X)) for (const sg of [1, -1]) {
-    const g = new THREE.Group(), m = new THREE.Mesh(lathe, matSteel); m.castShadow = true; g.add(m);
-    const hx = new THREE.Mesh(hex, matSlot); hx.position.y = Math.min(hh * 0.9, d * 0.5) / 2 - 0.02; g.add(hx);
+    const g = new THREE.Group(), m = new THREE.Mesh(lathe, matInox); m.castShadow = true; g.add(m);
+    const hx = new THREE.Mesh(hex, matSlot); hx.position.y = M3.t / 2 - 0.03; g.add(hx);
     g.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), new THREE.Vector3(-sg, 0, 0)); // Achse nach innen
-    g.position.set(X.xc + sg * (h.xs + P_.sheetT - sink + P_.sheetT * 0), h.y, h.z); g.userData.base = g.position.clone(); g.userData.sg = sg; screwGroup.add(g);
+    g.position.set(X.xc + sg * (h.xs + sp.top), h.y, h.z); g.userData.base = g.position.clone(); g.userData.sg = sg; screwGroup.add(g);
   }
 }
+const matInox = new THREE.MeshStandardMaterial({ color: 0xcfd2d6, metalness: 1, roughness: 0.2 });
 const matSlot = new THREE.MeshStandardMaterial({ color: 0x0c0d10, metalness: 0.4, roughness: 0.7 });
 // Explosionsansicht: Hüllenhälften seitlich, Schrauben weiter außen, Haken nach unten
 let expV = 0;
@@ -1327,6 +1335,7 @@ function guideHTML(standalone) {
   <table><tr><th>Teil</th><th>Fertigung</th><th class="n">Volumen</th><th class="n">Gewicht</th></tr>
   <tr><td>Innenteil</td><td>3D-Druck ${P_.material}, ${P_.infill} % Infill</td><td class="n">${fmt(I.innerVol / 1000, 1)} cm³</td><td class="n">${fmt(ph.mInner, 1)} g</td></tr>
   <tr><td>Werkzeugplatte (2 Formen)</td><td>3D-Druck, ${fmt(T.Wp, 0)} × ${fmt(T.Lp, 0)} mm</td><td class="n">${fmt(T.toolVol / 1000, 0)} cm³</td><td class="n">–</td></tr>
+  ${P_.screws ? (() => { const sp = screwSpec(P_); return `<tr><td>${sp.n} Senkschrauben</td><td>M3 × ${sp.L} DIN 7991 / ISO 10642, Edelstahl A2, Innensechskant SW 2</td><td class="n">–</td><td class="n">–</td></tr>`; })() : ''}
   <tr><td>2 Hüllenhälften</td><td>Tiefziehen, ${SHEETS[P_.sheet][0]}, ≈ ${fmt(P_.sheetT, 2)} mm nach dem Ziehen</td><td class="n">–</td><td class="n">${fmt(ph.mShell, 1)} g</td></tr></table>
   <h2>Zukaufteile</h2>
   <ul><li>Edelstahldraht ${fmt(P_.wireDia, 1)} mm, ca. ${Math.round(P_.L * 1.15 + 40 + (P_.branch ? 25 : 0))} mm</li><li>${P_.hooks} × Drilling Gr. ${hs.size}, ${P_.hooks + 1} × Sprengring</li>${P_.screws ? `<li>4 × Senkkopfschraube passend zu Kernloch Ø ${fmt(P_.boreDia, 1)} mm (z. B. Kunststoff-/Blechschraube), Kopf ≤ Ø ${fmt(P_.cskDia, 1)} mm</li>` : '<li>Kleber für die Hüllenhälften (z. B. Epoxid)</li>'}<li>${ph.nBalls} × ${BALLS[P_.ballMat][0]}kugel Ø ${fmt(+P_.ballDia, 1)} mm (Startwert, ${fmt(ph.need, 1)} g)</li><li>Epoxid/Klarlack zum Abdichten der Nähte</li></ul>
