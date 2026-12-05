@@ -335,8 +335,9 @@ const SCHEMA = [
     { k: 'hooks', l: 'Drillinge', t: 'rng', min: 0, max: 3, s: 1, d: 2, dp: 0 },
     { k: 'wireDia', l: 'Edelstahldraht', t: 'rng', min: 0.6, max: 1.6, s: 0.1, d: 1, u: 'mm', dp: 1 },
   ]},
-  { sec: 'Farben (AMS-Mehrfarbdruck)', open: false, items: [
-    { k: 'colorOn', l: 'Innenteil mehrfarbig drucken', t: 'chk', d: false },
+  { sec: 'Farben Innenteil', open: false, items: [
+    { k: 'colInner', l: 'Farbe (einfarbig, ohne AMS)', t: 'col', d: '#a3a7b0' },
+    { k: 'colorOn', l: 'Mehrfarbig drucken (AMS)', t: 'chk', d: false },
     { k: 'colPreset', l: 'Dekor', t: 'sel', o: [['barsch', 'Barsch'], ['firetiger', 'Firetiger'], ['weissfisch', 'Weißfisch'], ['forelle', 'Forelle'], ['eigene', 'Eigene Farben']], d: 'barsch' },
     { k: 'colBack', l: 'Rücken', t: 'col', d: '#2f4a1f' },
     { k: 'colFlank', l: 'Flanke', t: 'col', d: '#9fb03a' },
@@ -1042,7 +1043,7 @@ function control(it) {
     const sel = w.querySelector('select'); sel.addEventListener('change', () => { P[it.k] = it.num ? +sel.value : sel.value; if (it.k === 'colPreset' && DECOR[sel.value]) { const d = DECOR[sel.value]; ZONES.forEach(([k], i) => { P[k] = d[i]; }); P.stripes = d[6]; } changed(true); });
   } else if (it.t === 'col') {
     w.innerHTML = `<label class="colr" for="i_${it.k}">${esc(it.l)}<input type="color" id="i_${it.k}"></label>`;
-    const c = w.querySelector('input'); c.addEventListener('input', () => { P[it.k] = c.value; if (it.k === 'shellColor') matShell.color.set(c.value); else { if (P.colPreset !== 'eigene') { P.colPreset = 'eigene'; const sl = $('i_colPreset'); if (sl) sl.value = 'eigene'; } recolorInner(); renderCard(); } frame = true; }); c.addEventListener('change', () => commit());
+    const c = w.querySelector('input'); c.addEventListener('input', () => { P[it.k] = c.value; if (it.k === 'shellColor') matShell.color.set(c.value); else if (it.k === 'colInner') matInner.color.set(c.value); else { if (P.colPreset !== 'eigene') { P.colPreset = 'eigene'; const sl = $('i_colPreset'); if (sl) sl.value = 'eigene'; } recolorInner(); renderCard(); } frame = true; }); c.addEventListener('change', () => commit());
   } else {
     w.innerHTML = `<label class="chk"><input type="checkbox" id="i_${it.k}"> ${esc(it.l)}</label><div class="rl"><span><i></i></span></div>`;
     const c = w.querySelector('input'); c.addEventListener('change', () => { P[it.k] = c.checked; changed(true); });
@@ -1057,10 +1058,10 @@ function syncUI() {
     else if (it.t === 'sel') el.value = String(P[k]); else if (it.t === 'col') el.value = P[k]; else el.checked = !!P[k];
     const ni = el.closest('.row').querySelector('i'); if (ni) ni.textContent = notes[k] || '';
   }
-  const vis = { chamberScale: P.chambers, lipLen: P.lip, lipWidth: P.lip, lipThick: P.lip, lipAngle: P.lip, lipShape: P.lip,  idxH: P.idx && P.lip, reliefH: P.reliefs, colPreset: P.colorOn, colBack: P.colorOn, colFlank: P.colorOn, colBelly: P.colorOn, colStripe: P.colorOn && P.stripes > 0, colEye: P.colorOn, colLip: P.colorOn && P.lip, splitBack: P.colorOn, splitBelly: P.colorOn, stripes: P.colorOn, stripeW: P.colorOn && P.stripes > 0, idx: P.lip, cutClear: P.lip, rim: P.plenum > 0 };
+  const vis = { chamberScale: P.chambers, lipLen: P.lip, lipWidth: P.lip, lipThick: P.lip, lipAngle: P.lip, lipShape: P.lip,  idxH: P.idx && P.lip, reliefH: P.reliefs, colInner: !P.colorOn, colPreset: P.colorOn, colBack: P.colorOn, colFlank: P.colorOn, colBelly: P.colorOn, colStripe: P.colorOn && P.stripes > 0, colEye: P.colorOn, colLip: P.colorOn && P.lip, splitBack: P.colorOn, splitBelly: P.colorOn, stripes: P.colorOn, stripeW: P.colorOn && P.stripes > 0, idx: P.lip, cutClear: P.lip, rim: P.plenum > 0 };
   for (const k in vis) { const r = document.querySelector(`.row[data-k="${k}"]`); if (r) r.style.display = vis[k] ? '' : 'none'; }
   $('bUndo').disabled = hist.length < 2; $('bRedo').disabled = !fut.length;
-  matShell.color.set(P.shellColor);
+  matShell.color.set(P.shellColor); matInner.color.set(P.colInner || '#a3a7b0');
 }
 let buildTimer = null;
 function changed(doCommit) { notes = enforce(P); syncUI(); scheduleBuild(); if (doCommit) commit(); }
@@ -1344,7 +1345,7 @@ async function exportZip() {
     const files = [
       [`${slug()}_Innen.stl`, stl(Rg.innerGeo, ID)],
       [`${slug()}_Werkzeug_Platte.stl`, stl(Rg.toolGeo, ID)],
-      [`${slug()}_Innen${Rg.triZone ? '_mehrfarbig' : ''}.3mf`, await make3MF('Innenteil', Rg.innerGeo, ID, '#E9ECE4FF', Rg.triZone ? Object.assign({ tz: Rg.triZone }, amsSlots(P, Rg.zonesUsed)) : null)],
+      [`${slug()}_Innen${Rg.triZone ? '_mehrfarbig' : ''}.3mf`, await make3MF('Innenteil', Rg.innerGeo, ID, String(P.colInner || '#a3a7b0').toUpperCase() + 'FF', Rg.triZone ? Object.assign({ tz: Rg.triZone }, amsSlots(P, Rg.zonesUsed)) : null)],
       [`${slug()}_Werkzeug_Platte.3mf`, await make3MF('Werkzeug', Rg.toolGeo, (x, y, z) => [y, z, x], '#6D8F99FF')],
       ...(Rg.pieceGeos ? (() => { const a = amsSlots(P, Rg.zonesUsed); return Rg.pieceGeos.map(pg => [`Innen_Farbteile/Filament${a.zoneSlot[pg.zn]}_${ZONES[pg.zn][1].replace('ü', 'ue')}.stl`, stl(pg.geo, ID)]); })() : []),
       ['Bauanleitung.html', enc.encode(guideHTML(true))], ['parameter.json', enc.encode(JSON.stringify(P, null, 2))]];
