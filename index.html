@@ -1208,7 +1208,7 @@ function buildHooks(off) {
   // Drahtlänge: Hauptkanal + 2 × Abzweig + 3 Ösen (je Umfang + 6 mm zum Verdrillen/Verkleben)
   { let Lw = 0; const pl = pts => { for (let k = 1; k < pts.length; k++) Lw += pts[k].distanceTo(pts[k - 1]); };
     pl(leg(zt, zn)); if (belly && paths[1]) { const b = paths[1].map(q => V(q[0], q[1], q[2])); let lb = 0; for (let k = 1; k < b.length; k++) lb += b[k].distanceTo(b[k - 1]); Lw += 2 * lb; }
-    Lw += (belly ? 3 : 2) * (2 * Math.PI * eyeR + 1) + 12; R.wireLen = Lw; // + 2 × 6 mm Drahtenden zurück in den Kanal R.wireEyeR = eyeR; }
+    Lw += (belly ? 3 : 2) * (2 * Math.PI * eyeR + 1) + 12; R.wireLen = Lw; R.wireEyeR = eyeR; } // + 2 × 6 mm Drahtenden zurück in den Kanal
   hookGroup.visible = wireGroup.visible = opts.hooks;
 }
 function render3D() {
