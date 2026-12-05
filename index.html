@@ -1166,22 +1166,39 @@ function buildHooks(off) {
   const at = (p, z) => { let k = 0; while (k < p.length - 2 && p[k + 1][2] < z) k++; const a = p[k], b = p[k + 1], t = clamp((z - a[2]) / ((b[2] - a[2]) || 1), 0, 1); return [0, 1, 2].map(i => a[i] + (b[i] - a[i]) * t); };
   const main = paths[0], zt = X.z0 + (R.info.tailTrim || 0), zn = X.z1;
   const pT = at(main, zt), pN = at(main, zn);
-  // Ösen: Schwanz hinter der Stirnfläche, Nase vor der Spitze (Ebene y–z)
-  const cT = V(X.xc, pT[1], zt - 0.3 - eyeR), cN = V(X.xc, pN[1], zn + 0.2 + eyeR);
-  eye(cT, Math.PI / 2); eye(cN, Math.PI / 2);
-  let zj = (zt + zn) / 2, belly = null;
+  // EIN durchgehender Draht: Ende im Schwanzkanal → Schwanzöse → nach vorn bis zur Kreuzung → Abzweig hinunter → Bauchöse →
+  // Abzweig hinauf → nach vorn → Schnuröse an der Nase → Ende zurück in den Nasenkanal (verklebt)
+  const loop = (E, d, xs, xe) => { // Öse: aus Punkt E in Richtung d hinaus, Kreis in der y–z-Ebene, zurück nach E; x wandert von xs nach xe
+    const c = E.clone().addScaledVector(d, 0.3 + eyeR), out = [], a0 = Math.atan2(-d.y, -d.z), n = 28;
+    out.push(V(xs, E.y, E.z), V(xs, E.y + d.y * 0.3, E.z + d.z * 0.3));
+    for (let k = 0; k <= n; k++) { const a = a0 + (k / n) * 2 * Math.PI, f = k / n; out.push(V(xs + (xe - xs) * f, c.y + eyeR * Math.sin(a), c.z + eyeR * Math.cos(a))); }
+    out.push(V(xe, E.y + d.y * 0.3, E.z + d.z * 0.3), V(xe, E.y, E.z)); return { pts: out, c };
+  };
+  let zj = (zt + zn) / 2, belly = null, branchUp = [], eB = null;
   if (P_.branch && paths[1]) {
     const p = paths[1], yb = q => X.y(stationAt(X.iz(q[2]))[1]), out = q => q[1] < yb(q);
     const seq = out(p[0]) ? p : p.slice().reverse(); let e = seq[0];
     for (let k = 0; k < seq.length - 1; k++) if (out(seq[k]) && !out(seq[k + 1])) { const a0 = seq[k], a1 = seq[k + 1], d0 = yb(a0) - a0[1], d1 = yb(a1) - a1[1], t = d0 / (d0 - d1); e = [0, 1, 2].map(i => a0[i] + (a1[i] - a0[i]) * t); break; }
-    const j = seq[seq.length - 1]; zj = j[2];
-    const inner = seq.filter(q => !out(q)).map(q => V(q[0], q[1], q[2]));
-    const cB = V(X.xc, e[1] - 0.3 - eyeR, e[2]); eye(cB, Math.PI / 2); belly = cB;
-    for (const sx of [-1, 1]) tube([V(X.xc + sx * rw, cB.y + eyeR, e[2]), V(X.xc + sx * rw, e[1], e[2]), ...inner.map(v => V(v.x + sx * rw, v.y, v.z))]); // zwei Schenkel im Abzweig
+    zj = seq[seq.length - 1][2]; eB = e;
+    branchUp = [V(e[0], e[1], e[2]), ...seq.filter(q => !out(q)).map(q => V(q[0], q[1], q[2]))]; // vom Bauch zur Kreuzung
   }
-  const leg = (z0, z1) => { const pts = [at(main, z0)]; for (const q of main) if (q[2] > z0 && q[2] < z1) pts.push(q); pts.push(at(main, z1)); return pts.map(q => V(q[0], q[1], q[2])); };
-  tube([cT.clone().add(V(0, 0, eyeR)), ...leg(zt, zj)]);           // Schenkel nach hinten
-  tube([...leg(zj, zn), cN.clone().add(V(0, 0, -eyeR))]);          // Schenkel nach vorn
+  const leg = (z0, z1) => { const pts = [at(main, z0)]; for (const q of main) if (q[2] > z0 + 0.3 && q[2] < z1 - 0.3) pts.push(q); pts.push(at(main, z1)); return pts.map(q => V(q[0], q[1], q[2])); };
+  const xo = rw * 1.05, W = [];
+  const tuckT = leg(zt, Math.min(zt + 6, zj - 1)).reverse().map(v => V(v.x - xo, v.y, v.z)); // Drahtende im Schwanzkanal
+  W.push(...tuckT);
+  const lt = loop(V(X.xc, pT[1], zt), V(0, 0, -1), X.xc - xo, X.xc + xo); W.push(...lt.pts);
+  if (eB) {
+    W.push(...leg(zt, zj).map(v => V(v.x + xo, v.y, v.z)).slice(1));
+    W.push(...branchUp.slice().reverse().map(v => V(v.x + xo, v.y, v.z)).slice(1));            // hinunter
+    const lb = loop(V(X.xc, eB[1], eB[2]), V(0, -1, 0), X.xc + xo, X.xc - xo); W.push(...lb.pts.slice(1)); belly = lb.c;
+    W.push(...branchUp.map(v => V(v.x - xo, v.y, v.z)).slice(1));                               // hinauf
+    W.push(...leg(zj, zn).map(v => V(v.x - xo * 0.0, v.y, v.z)).slice(1));
+  } else W.push(...leg(zt, zn).slice(1));
+  const ln = loop(V(X.xc, pN[1], zn), V(0, 0, 1), X.xc, X.xc + xo * 2); W.push(...ln.pts.slice(1));
+  W.push(...leg(Math.max(zn - 6, zj + 1), zn).reverse().map(v => V(v.x + xo * 2, v.y, v.z)).slice(1)); // Drahtende zurück in den Nasenkanal
+  const clean = [W[0]]; for (const v of W) if (v.distanceTo(clean[clean.length - 1]) > 0.05) clean.push(v);
+  { const m = new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(clean, false, 'centripetal'), clean.length * 4, rw, 8, false), matSteel); m.castShadow = true; wireGroup.add(m); }
+  const cT = lt.c, cN = ln.c;
   // Drillinge an Schwanz- und Bauchöse (Anzahl wie Parameter, Schwanz zuerst)
   const hangs = [V(cT.x, cT.y - eyeR, cT.z)]; if (belly) hangs.push(V(belly.x, belly.y - eyeR, belly.z));
   hangs.slice(0, Math.min(+P_.hooks || 0, hangs.length)).forEach((top, i) => {
@@ -1191,7 +1208,7 @@ function buildHooks(off) {
   // Drahtlänge: Hauptkanal + 2 × Abzweig + 3 Ösen (je Umfang + 6 mm zum Verdrillen/Verkleben)
   { let Lw = 0; const pl = pts => { for (let k = 1; k < pts.length; k++) Lw += pts[k].distanceTo(pts[k - 1]); };
     pl(leg(zt, zn)); if (belly && paths[1]) { const b = paths[1].map(q => V(q[0], q[1], q[2])); let lb = 0; for (let k = 1; k < b.length; k++) lb += b[k].distanceTo(b[k - 1]); Lw += 2 * lb; }
-    Lw += (belly ? 3 : 2) * (2 * Math.PI * eyeR + 6); R.wireLen = Lw; R.wireEyeR = eyeR; }
+    Lw += (belly ? 3 : 2) * (2 * Math.PI * eyeR + 1) + 12; R.wireLen = Lw; // + 2 × 6 mm Drahtenden zurück in den Kanal R.wireEyeR = eyeR; }
   hookGroup.visible = wireGroup.visible = opts.hooks;
 }
 function render3D() {
@@ -1383,7 +1400,7 @@ function guideHTML(standalone) {
   <tr><td>Innenteil</td><td>3D-Druck ${P_.material}, ${P_.infill} % Infill</td><td class="n">${fmt(I.innerVol / 1000, 1)} cm³</td><td class="n">${fmt(ph.mInner, 1)} g</td></tr>
   <tr><td>Werkzeugplatte (2 Formen)</td><td>3D-Druck, ${fmt(T.Wp, 0)} × ${fmt(T.Lp, 0)} mm</td><td class="n">${fmt(T.toolVol / 1000, 0)} cm³</td><td class="n">–</td></tr>
   ${P_.screws ? (() => { const sp = screwSpec(P_); return `<tr><td>${sp.n} Senkschrauben</td><td>M3 × ${sp.L} DIN 7991 / ISO 10642, Edelstahl A2, Innensechskant SW 2</td><td class="n">–</td><td class="n">–</td></tr>`; })() : ''}
-  ${R.wireLen ? `<tr><td>Draht</td><td>Edelstahl Ø ${fmt(P_.wireDia || 0.8, 2)} mm, ≈ ${fmt(Math.ceil(R.wireLen / 5) * 5, 0)} mm lang – von unten durch den Abzweig stecken, Ösen Ø ≈ ${fmt(2 * R.wireEyeR, 1)} mm an Bauch, Nase und Schwanz, dann verkleben</td><td class="n">–</td><td class="n">–</td></tr>` : ''}
+  ${R.wireLen ? `<tr><td>Draht</td><td>Edelstahl Ø ${fmt(P_.wireDia || 0.8, 2)} mm, ≈ ${fmt(Math.ceil(R.wireLen / 5) * 5, 0)} mm lang – von unten durch den Abzweig stecken, ein Stück: Ösen Ø ≈ ${fmt(2 * R.wireEyeR, 1)} mm an Bauch, Nase und Schwanz, Enden je ca. 6 mm zurück in den Kanal, dann verkleben</td><td class="n">–</td><td class="n">–</td></tr>` : ''}
   <tr><td>2 Hüllenhälften</td><td>Tiefziehen, ${SHEETS[P_.sheet][0]}, ≈ ${fmt(P_.sheetT, 2)} mm nach dem Ziehen</td><td class="n">–</td><td class="n">${fmt(ph.mShell, 1)} g</td></tr></table>
   <h2>Zukaufteile</h2>
   <ul><li>Edelstahldraht ${fmt(P_.wireDia, 1)} mm, ca. ${Math.round(P_.L * 1.15 + 40 + (P_.branch ? 25 : 0))} mm</li><li>${P_.hooks} × Drilling Gr. ${hs.size}, ${P_.hooks + 1} × Sprengring</li>${P_.screws ? `<li>4 × Senkkopfschraube passend zu Kernloch Ø ${fmt(P_.boreDia, 1)} mm (z. B. Kunststoff-/Blechschraube), Kopf ≤ Ø ${fmt(P_.cskDia, 1)} mm</li>` : '<li>Kleber für die Hüllenhälften (z. B. Epoxid)</li>'}<li>${ph.nBalls} × ${BALLS[P_.ballMat][0]}kugel Ø ${fmt(+P_.ballDia, 1)} mm (Startwert, ${fmt(ph.need, 1)} g)</li><li>Epoxid/Klarlack zum Abdichten der Nähte</li></ul>
