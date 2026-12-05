@@ -291,8 +291,7 @@ const SCHEMA = [
   { sec: 'Innenteil (3D-Druck)', open: false, items: [
     { k: 'chambers', l: 'Ballastkammern (Bleikugeln)', t: 'chk', d: true },
     { k: 'chamberScale', l: 'Ballastkammern – Größe', t: 'rng', min: 0.6, max: 1.15, s: 0.01, d: 1, dp: 0, pct: true },
-    { k: 'chanDia', l: 'Drahtkanal Breite', t: 'rng', min: 1.6, max: 4.5, s: 0.1, d: 3, u: 'mm', dp: 1 },
-    { k: 'chanLen', l: 'Drahtkanal Höhe (Langloch, im Schnitt)', t: 'rng', min: 1.6, max: 8, s: 0.1, d: 4.4, u: 'mm', dp: 1 },
+    { k: 'chanDia', l: 'Drahtkanal-Ø', t: 'rng', min: 1.6, max: 4.5, s: 0.1, d: 3, u: 'mm', dp: 1 },
     { k: 'wireDia', l: 'Draht-Ø (Edelstahl)', t: 'rng', min: 0.4, max: 1.5, s: 0.05, d: 0.8, u: 'mm', dp: 2 },
     { k: 'branch', l: 'Kanal-Abzweig zur Bauchöse', t: 'chk', d: true },
     { k: 'material', l: 'Material', t: 'sel', o: [['PETG', 'PETG'], ['ASA', 'ASA'], ['PLA', 'PLA'], ['ABS', 'ABS']], d: 'PETG' },
@@ -378,8 +377,8 @@ function enforce(P) {
   if (P.lipThick < 3 * n) { P.lipThick = +(3 * n).toFixed(1); notes.lipThick = 'min. 3 × Düse'; }
   if (P.cskDia < P.boreDia + 1) { P.cskDia = +(P.boreDia + 1).toFixed(1); notes.cskDia = '> Kernloch'; }
   if (P.chanDia < P.wireDia + 0.4) { P.chanDia = +(P.wireDia + 0.4).toFixed(1); notes.chanDia = '≥ Draht + 0,4'; }
-  if (!(P.chanLen >= P.chanDia)) { P.chanLen = P.chanDia; notes.chanLen = '≥ Breite'; }
-  if (P.chanLen < 2 * P.wireDia + 0.4) notes.chanLen = 'zu eng für 2 Drähte nebeneinander';
+  P.chanLen = P.chanDia; // Kanal rund
+  if (P.chanDia < 2 * P.wireDia + 0.3) notes.chanDia = 'eng für 2 Drähte nebeneinander';
   if (P.lipWidth > P.L * 0.35) { P.lipWidth = +(P.L * 0.35).toFixed(1); notes.lipWidth = 'max.'; }
   if (P.formGap < P.H * 1.05 + 8) { notes.formGap = 'Formen zu dicht'; }
   return notes;
