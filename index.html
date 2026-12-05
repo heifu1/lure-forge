@@ -292,7 +292,6 @@ const SCHEMA = [
     { k: 'chambers', l: 'Ballastkammern (Bleikugeln)', t: 'chk', d: true },
     { k: 'chamberScale', l: 'Ballastkammern – Größe', t: 'rng', min: 0.6, max: 1.15, s: 0.01, d: 1, dp: 0, pct: true },
     { k: 'chanDia', l: 'Drahtkanal-Ø', t: 'rng', min: 1.6, max: 4.5, s: 0.1, d: 3, u: 'mm', dp: 1 },
-    { k: 'wireDia', l: 'Draht-Ø (Edelstahl)', t: 'rng', min: 0.4, max: 1.5, s: 0.05, d: 0.8, u: 'mm', dp: 2 },
     { k: 'branch', l: 'Kanal-Abzweig zur Bauchöse', t: 'chk', d: true },
     { k: 'material', l: 'Material', t: 'sel', o: [['PETG', 'PETG'], ['ASA', 'ASA'], ['PLA', 'PLA'], ['ABS', 'ABS']], d: 'PETG' },
     { k: 'infill', l: 'Infill', t: 'rng', min: 10, max: 100, s: 5, d: 30, u: '%', dp: 0 },
@@ -334,7 +333,7 @@ const SCHEMA = [
     { k: 'target', l: 'Ziel', t: 'sel', o: [['float', 'Schwimmend (Auftrieb ≈ 10 %)'], ['susp', 'Schwebend (Suspender)'], ['sink', 'Langsam sinkend']], d: 'susp' },
     { k: 'water', l: 'Gewässer', t: 'sel', o: [['fresh', 'Süßwasser'], ['salt', 'Salzwasser']], d: 'fresh' },
     { k: 'hooks', l: 'Drillinge', t: 'rng', min: 0, max: 3, s: 1, d: 2, dp: 0 },
-    { k: 'wireDia', l: 'Edelstahldraht', t: 'rng', min: 0.6, max: 1.6, s: 0.1, d: 1, u: 'mm', dp: 1 },
+    { k: 'wireDia', l: 'Draht-Ø (Edelstahl)', t: 'rng', min: 0.6, max: 1.6, s: 0.1, d: 1, u: 'mm', dp: 1 },
   ]},
   { sec: 'Farben Innenteil', open: false, items: [
     { k: 'colInner', l: 'Farbe (einfarbig, ohne AMS)', t: 'col', d: '#a3a7b0' },
@@ -1307,6 +1306,7 @@ function renderCard() {
       <dt>Innenteil (${P_.material}, ${P_.infill} %)</dt><dd>${fmt(ph.mInner, 1)} g · ${fmt(I.innerVol / 1000, 1)} cm³</dd>
       <dt>Hülle (${SHEETS[P_.sheet][0]}, ${fmt(P_.sheetT, 2)} mm)</dt><dd>${fmt(ph.mShell, 1)} g</dd>
       <dt>Draht, ${P_.hooks} Drillinge Gr. ${hs.size}, Ringe${P_.screws ? ', Schrauben' : ''}</dt><dd>${fmt(ph.mWire + ph.mHooks + ph.mRings + ph.mScrew + ph.mGlue, 1)} g</dd>
+      ${R.wireLen ? `<dt>Drahtlänge (Edelstahl Ø ${fmt(P_.wireDia || 0.8, 2)} mm)</dt><dd>≈ ${fmt(Math.ceil(R.wireLen / 5) * 5, 0)} mm</dd>` : ''}
       <dt>Ohne Ballast</dt><dd>${fmt(ph.base, 1)} g · Dichte ${fmt(ph.dens0, 2)}</dd>
       <dt>Ballastkammern</dt><dd>${fmt(I.chamberVol / 1000, 1)} cm³ · max. ${ph.capBalls} Kugeln (${fmt(ph.capMass, 1)} g)</dd>
     </dl>
