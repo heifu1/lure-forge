@@ -196,6 +196,7 @@ h3{font-size:11px;font-weight:600;letter-spacing:.14em;text-transform:uppercase;
     <span class="secbox" id="secbox"><input type="range" id="secR" min="-1" max="1" step="0.01" value="0" aria-label="Schnittebene"></span>
     <button class="ib" id="tDim" aria-pressed="true">Maße</button>
     <button class="ib" id="tHooks" aria-pressed="true">Haken</button>
+    <button class="ib" id="tExp" aria-pressed="false">Explosion</button>
     <button class="ib" id="tSwim" aria-pressed="false">Schwimmen</button>
     <span class="sep"></span>
     <select id="bg" aria-label="Hintergrund"><option value="studio">Studio</option><option value="water">Unterwasser</option></select>
@@ -851,12 +852,16 @@ function displayGeo(g) {
   for (const l of map.values()) for (const i of l) { let x = 0, y = 0, z = 0; for (const j of l) { if (nr[i] * nr[j] + nr[i + 1] * nr[j + 1] + nr[i + 2] * nr[j + 2] > 0.766) { x += nr[j]; y += nr[j + 1]; z += nr[j + 2]; } } const len = Math.hypot(x, y, z) || 1; out[i] = x / len; out[i + 1] = y / len; out[i + 2] = z / len; }
   ng.setAttribute('normal', new THREE.BufferAttribute(out, 3)); return ng;
 }
-// Hülle (Vorschau): Hüllkurve + Folienstärke, hinten offen an der Schnittkante
+// Hülle (Vorschau): zwei Tiefzieh-Hälften (links/rechts der Trennebene), hinten offen an der Schnittkante
+function stripCaps(g, test) {
+  const p = g.attributes.position.array, ix = g.index.array, keep = [];
+  for (let i = 0; i < ix.length; i += 3) { const a = ix[i] * 3, b = ix[i + 1] * 3, c = ix[i + 2] * 3; if (test(p, a) && test(p, b) && test(p, c)) continue; keep.push(ix[i], ix[i + 1], ix[i + 2]); }
+  g.setIndex(keep); g.computeVertexNormals(); return g;
+}
 function shellPreview(P, X, q) {
-  const zt = tailCut(P, X), g0 = envelopeGeo(X, q, P.sheetT); if (zt <= X.z0 + 0.05) return g0;
-  const g = toGeo(toManifold(g0).trimByPlane([0, 0, 1], zt)), p = g.attributes.position.array, ix = g.index.array, keep = [];
-  for (let i = 0; i < ix.length; i += 3) { const a = ix[i], b = ix[i + 1], c = ix[i + 2]; if (Math.abs(p[a * 3 + 2] - zt) < 1e-3 && Math.abs(p[b * 3 + 2] - zt) < 1e-3 && Math.abs(p[c * 3 + 2] - zt) < 1e-3) continue; keep.push(a, b, c); }
-  g.setIndex(keep); return g;
+  const zt = tailCut(P, X); let S = toManifold(envelopeGeo(X, q, P.sheetT)); const cut = zt > X.z0 + 0.05; if (cut) S = S.trimByPlane([0, 0, 1], zt);
+  const cap = (p, a) => Math.abs(p[a] - X.xc) < 1e-3 || (cut && Math.abs(p[a + 2] - zt) < 1e-3);
+  return [S.trimByPlane([-1, 0, 0], -X.xc), S.trimByPlane([1, 0, 0], X.xc)].map(h => stripCaps(toGeo(h), cap));
 }
 function buildAll(P, quality = 'norm') {
   const X = makeXf(P), q = RES[quality];
@@ -864,7 +869,7 @@ function buildAll(P, quality = 'norm') {
   const A = buildInner(P, X, q);
   const B = buildTool(P, X, q);
   const col = P.colorOn && A.info.pieces ? assembleColored(A.info.pieces, A.info.innerID) : null;
-  const res = { P, X, q: quality, info: Object.assign({}, A.info, { tool: B.info }), innerGeo: col ? col.geo : toGeo(A.inner.simplify(0.002)), toolGeo: toGeo(B.tool.simplify(0.002)), shellGeo: shellPreview(P, X, q) };
+  const res = { P, X, q: quality, info: Object.assign({}, A.info, { tool: B.info }), innerGeo: col ? col.geo : toGeo(A.inner.simplify(0.002)), toolGeo: toGeo(B.tool.simplify(0.002)), shellGeos: shellPreview(P, X, q) };
   res.innerOK = closedMesh(res.innerGeo); res.toolOK = closedMesh(res.toolGeo);
   if (col) {
     const used = [0, 0, 0, 0, 0, 0]; for (const z of col.triZone) used[z] = 1;
@@ -987,7 +992,7 @@ const matIdx = new THREE.LineBasicMaterial({ color: 0xffa23a });
    10. Zustand & UI
    ===================================================================== */
 let P = defaults(), R = null, PH = null, CK = null, viewMode = 'lure', notes = {};
-let opts = { swim: false, sec: false, dim: true, shell: true, hooks: true, bg: 'studio', secV: 0 };
+let opts = { swim: false, sec: false, dim: true, shell: true, hooks: true, exp: false, bg: 'studio', secV: 0 };
 const hist = [], fut = [];
 function buildPanel() {
   const host = $('panel'); host.innerHTML = '';
@@ -1078,6 +1083,30 @@ function trebleHook(len, wire) {
   g.traverse(o => { if (o.isMesh) o.castShadow = true; });
   return g;
 }
+// Senkkopfschrauben in allen aktiven Löchern, beidseitig (Kopf bündig auf der Hülle)
+let screwGroup = null;
+function buildScrews(off) {
+  if (screwGroup) { screwGroup.parent.remove(screwGroup); screwGroup.traverse(o => { if (o.isMesh) o.geometry.dispose(); }); }
+  screwGroup = new THREE.Group(); screwGroup.position.copy(off); lureModel.add(screwGroup);
+  const P_ = R.P, X = R.X, R0 = P_.cskDia / 2 - 0.15, r = Math.max(0.6, P_.boreDia / 2 + 0.3), hh = Math.max(0.3, R0 - r), Ls = P_.boreDepth + 1;
+  const prof = [[0, 0], [R0, 0], [R0, 0.15], [r, 0.15 + hh], [r, Ls - r * 0.8], [r * 0.25, Ls], [0, Ls]].map(([a, b]) => new THREE.Vector2(a, b));
+  const lathe = new THREE.LatheGeometry(prof, 36);
+  for (const h of holePts(P_, X)) for (const sg of [1, -1]) {
+    const g = new THREE.Group(), m = new THREE.Mesh(lathe, matSteel); m.castShadow = true; g.add(m);
+    for (const a of [0, Math.PI / 2]) { const sl = new THREE.Mesh(new THREE.BoxGeometry(R0 * 1.25, 0.5, R0 * 0.22), matSlot); sl.position.y = 0.2; sl.rotation.y = a; g.add(sl); } // Kreuzschlitz
+    g.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), new THREE.Vector3(-sg, 0, 0)); // Achse nach innen
+    g.position.set(X.xc + sg * (h.xs + P_.sheetT), h.y, h.z); g.userData.base = g.position.clone(); g.userData.sg = sg; screwGroup.add(g);
+  }
+}
+const matSlot = new THREE.MeshStandardMaterial({ color: 0x1a1b1f, metalness: 0.6, roughness: 0.6 });
+// Explosionsansicht: Hüllenhälften seitlich, Schrauben weiter außen, Haken nach unten
+let expV = 0;
+function applyExplode() {
+  if (!R) return; const e = expV * expV * (3 - 2 * expV), W = R.P.W, H = R.P.H;
+  for (const nm of ['shellL', 'shellR']) { const m = meshes[nm]; if (m && m.userData.base) m.position.x = m.userData.base.x + m.userData.sg * e * (W * 0.9 + 6); }
+  if (screwGroup) for (const g of screwGroup.children) g.position.x = g.userData.base.x + g.userData.sg * e * (W * 1.7 + 14);
+  if (hookGroup) hookGroup.position.y = (meshes.inner ? meshes.inner.position.y : 0) - e * (H * 0.55 + 8);
+}
 function buildHooks(off) {
   if (hookGroup) { hookGroup.parent.remove(hookGroup); hookGroup.traverse(o => { if (o.isMesh) o.geometry.dispose(); }); }
   hookGroup = new THREE.Group(); hookGroup.position.copy(off); lureModel.add(hookGroup);
@@ -1110,13 +1139,13 @@ function render3D() {
   const X = R.X;
   lureModel.position.set(0, 0, 0);
   const off = new THREE.Vector3(-X.xc, -25, -(X.z0 + X.z1) / 2); // Zentrieren
-  R.shellGeo.computeVertexNormals();
   const ig = displayGeo(R.innerGeo); if (R.triZone) ig.setAttribute('color', new THREE.BufferAttribute(new Float32Array(ig.attributes.position.count * 3), 3));
   const inner = setMesh('inner', lureModel, ig, R.triZone ? matInnerCol : matInner, { cap: true }); recolorInner(); inner.position.copy(off); inner.userData.cap.position.copy(off);
-  const shell = setMesh('shell', lureModel, R.shellGeo, matShell, { shadow: false }); shell.position.copy(off); shell.renderOrder = 2;
+  ['shellL', 'shellR'].forEach((nm, i) => { const sh = setMesh(nm, lureModel, R.shellGeos[i], matShell, { shadow: false }); sh.position.copy(off); sh.renderOrder = 2; sh.userData.base = off.clone(); sh.userData.sg = i ? 1 : -1; });
+  buildScrews(off);
   // Drahtkanal als Linie (sichtbar durch die Kammern)
   for (const l of chanLines) l.parent.remove(l); chanLines = [];
-  buildHooks(off);
+  buildHooks(off); applyExplode();
   for (const p of R.info.paths) { const l = new THREE.Line(new THREE.BufferGeometry().setFromPoints(p.map(q => new THREE.Vector3(...q))), new THREE.LineDashedMaterial({ color: 0xff8a2a, dashSize: 2, gapSize: 1.2 })); l.computeLineDistances(); l.position.copy(off); lureModel.add(l); chanLines.push(l); }
   // Werkzeug
   const T = R.info.tool;
@@ -1131,7 +1160,7 @@ function render3D() {
 function applyView(reframe) {
   const lure = viewMode === 'lure';
   lureRoot.visible = lure; toolRoot.visible = !lure; dimGroup.visible = lure && opts.dim; $('lbl').style.display = lure && opts.dim ? '' : 'none';
-  if (meshes.shell) meshes.shell.visible = opts.shell;
+  for (const nm of ['shellL', 'shellR']) if (meshes[nm]) meshes[nm].visible = opts.shell;
   for (const l of chanLines) l.visible = true;
   scene.background = BG[opts.bg]; scene.fog = opts.bg === 'water' ? new THREE.FogExp2(0x0c4a5e, 0.0022) : null;
   particles.visible = opts.bg === 'water' && lure; grid.visible = opts.bg === 'studio';
@@ -1338,6 +1367,7 @@ $('vLure').onclick = () => { viewMode = 'lure'; setPressed('vLure', 1); setPress
 $('vTool').onclick = () => { viewMode = 'tool'; setPressed('vLure', 0); setPressed('vTool', 1); opts.swim = false; setPressed('tSwim', 0); resetSwim(); applyView(true); applyClip(); };
 $('bg').onchange = e => { opts.bg = e.target.value; applyView(false); };
 $('tShell').onclick = () => { opts.shell = !opts.shell; setPressed('tShell', opts.shell); applyView(false); };
+$('tExp').onclick = () => { opts.exp = !opts.exp; setPressed('tExp', opts.exp); if (opts.exp && viewMode !== 'lure') $('vLure').click(); };
 $('tHooks').onclick = () => { opts.hooks = !opts.hooks; setPressed('tHooks', opts.hooks); if (hookGroup) hookGroup.visible = opts.hooks; frame = true; };
 $('tSwim').onclick = () => { opts.swim = !opts.swim; setPressed('tSwim', opts.swim); if (!opts.swim) resetSwim(); if (opts.swim && viewMode !== 'lure') $('vLure').click(); };
 $('tSec').onclick = () => { opts.sec = !opts.sec; setPressed('tSec', opts.sec); $('secbox').classList.toggle('on', opts.sec); applyClip(); };
@@ -1386,6 +1416,7 @@ function loop() {
     const yaw = (5 + 8 * R.P.lipWidth / R.P.W) * deg, roll = (8 + 20 * (1 - R.P.lipAngle / 90)) * deg;
     lureRoot.rotation.set(roll * Math.sin(st * w + 1.2), yaw * Math.sin(st * w), 0); lureRoot.position.y = Math.sin(st * w * 0.5) * 0.6;
   }
+  { const tgt = opts.exp && viewMode === 'lure' ? 1 : 0; if (Math.abs(expV - tgt) > 1e-3) { expV += (tgt - expV) * Math.min(1, dt * 5); if (Math.abs(expV - tgt) < 2e-3) expV = tgt; applyExplode(); } }
   if (particles.visible) { const a = partG.attributes.position.array; for (let i = 0; i < a.length; i += 3) { a[i] += dt * (opts.swim ? 60 : 4); if (a[i] > 300) a[i] -= 600; } partG.attributes.position.needsUpdate = true; }
   renderer.render(scene, camera); if (viewMode === 'lure' && opts.dim) labelR.render(scene, camera);
 }
