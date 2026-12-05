@@ -1200,33 +1200,31 @@ function buildHooks(off) {
     branchUp = [V(e[0], e[1], e[2]), ...seq.filter(q => !out(q)).map(q => V(q[0], q[1], q[2]))]; // vom Bauch zur Kreuzung
   }
   const leg = (z0, z1) => { const pts = [at(main, z0)]; for (const q of main) if (q[2] > z0 + 0.3 && q[2] < z1 - 0.3) pts.push(q); pts.push(at(main, z1)); return pts.map(q => V(q[0], q[1], q[2])); };
-  const so = rw * 1.08, W = [];
-  W.push(...offs(leg(zt, Math.min(zt + 6, zj - 1)), -so).reverse());                         // Ende im Schwanzkanal
-  const lt = loop(V(X.xc, pT[1], zt), V(0, 0, -1), so, -so); W.push(...lt.pts);              // Schwanzöse (N bei d=−z zeigt nach −y → Vorzeichen gespiegelt)
+  // Führung wie skizziert (ein Draht): Ende im Abzweig → Bauchöse → Abzweig hinauf und im Bogen Richtung Nase (unterer Strang)
+  // → Nasenöse → oberer Strang durchgehend zum Schwanz → Schwanzöse → Ende ein Stück zurück in den Schwanzkanal (verklebt).
+  // Kein Strang läuft von der Kreuzung nach hinten zurück → keine Haarnadel an der Kreuzung.
+  const so = rw * 1.08, W = [], up = -so, lo = so; // In-Plane-Normale zeigt bei Bahn Richtung Nase nach unten → „oben“ = negativer Versatz
   if (eB) {
-    W.push(...offs(leg(zt, zj), so).slice(1));                                                 // nach vorn bis zur Kreuzung
-    W.push(...offs(branchUp, so).reverse().slice(1));                                          // Abzweig hinunter
-    const lb = loop(V(X.xc, eB[1], eB[2]), V(0, -1, 0), 0, 0); belly = lb.c;
-    const bu = offs(branchUp, so)[0], bd = offs(branchUp, -so)[0];
-    W.push(bu, ...lb.pts.slice(2, -2), bd);                                                    // Bauchöse
-    W.push(...offs(branchUp, -so).slice(1));                                                   // Abzweig hinauf
-    W.push(...offs(leg(zj, zn), -so).slice(1));                                                // nach vorn
-  } else W.push(...offs(leg(zt, zn), so).slice(1));
-  const ln = loop(V(X.xc, pN[1], zn), V(0, 0, 1), so, -so); W.push(...ln.pts.slice(1));      // Schnuröse
-  W.push(...offs(leg(Math.max(zn - 6, zj + 1), zn), so).reverse().slice(1));                 // Ende zurück in den Nasenkanal
+    const J = branchUp[branchUp.length - 1], far = v => v.distanceTo(J) > 3.5;
+    const tuck = []; let acc = 0; for (let k = 1; k < branchUp.length && acc < 5; k++) { acc += branchUp[k].distanceTo(branchUp[k - 1]); tuck.push(branchUp[k]); }
+    W.push(...offs([branchUp[0], ...tuck], so * 2).reverse());                               // Ende im Abzweig
+    const lb = loop(V(X.xc, eB[1], eB[2]), V(0, -1, 0), so * 2, 0); belly = lb.c; W.push(...lb.pts.slice(1)); // Bauchöse
+    W.push(...branchUp.slice(1).filter(far));                                                // Abzweig hinauf
+    W.push(...offs(leg(zj, zn), lo).filter(far));                                            // im Bogen nach vorn (unterer Strang)
+  } else W.push(...offs(leg(Math.max(zn - 6, zt + 1), zn), lo));                             // ohne Abzweig: Ende im Nasenkanal
+  const ln = loop(V(X.xc, pN[1], zn), V(0, 0, 1), -lo, -up); W.push(...ln.pts.slice(1));     // Nasenöse
+  W.push(...offs(leg(zt, zn), up).reverse().slice(1));                                       // oberer Strang Nase → Schwanz
+  const lt = loop(V(X.xc, pT[1], zt), V(0, 0, -1), -up, -lo); W.push(...lt.pts.slice(1));   // Schwanzöse
+  W.push(...offs(leg(zt, Math.min(zt + 6, zj - 1)), lo).slice(1));                           // Ende zurück in den Schwanzkanal
   const clean = [W[0]]; for (const v of W) if (v.distanceTo(clean[clean.length - 1]) > 0.05) clean.push(v);
-  { const m = new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(clean, false, 'centripetal'), clean.length * 4, rw, 8, false), matSteel); m.castShadow = true; wireGroup.add(m); }
-  const cT = lt.c, cN = ln.c;
+  { const cv = new THREE.CatmullRomCurve3(clean, false, 'centripetal'), m = new THREE.Mesh(new THREE.TubeGeometry(cv, clean.length * 4, rw, 8, false), matSteel); m.castShadow = true; wireGroup.add(m); R.wireLen = cv.getLength() + 4; R.wireEyeR = eyeR; } // Länge direkt aus der Drahtbahn (+ Zugabe)
+  const cT = V(X.xc, pT[1], zt - 0.3 - eyeR), cN = V(X.xc, pN[1], zn + 0.3 + eyeR);
   // Drillinge an Schwanz- und Bauchöse (Anzahl wie Parameter, Schwanz zuerst)
   const hangs = [V(cT.x, cT.y - eyeR, cT.z)]; if (belly) hangs.push(V(belly.x, belly.y - eyeR, belly.z));
   hangs.slice(0, Math.min(+P_.hooks || 0, hangs.length)).forEach((top, i) => {
     const ring = new THREE.Mesh(new THREE.TorusGeometry(ringR, hw * 0.9, 10, 32), matRing); ring.position.copy(top).add(V(0, -ringR + hw, 0)); ring.rotation.y = 0; hookGroup.add(ring);
     const h = trebleHook(len, hw); h.position.copy(ring.position).add(V(0, -ringR + hw, 0)); h.rotation.y = i ? 0.15 : 0.5; hookGroup.add(h);
   });
-  // Drahtlänge: Hauptkanal + 2 × Abzweig + 3 Ösen (je Umfang + 6 mm zum Verdrillen/Verkleben)
-  { let Lw = 0; const pl = pts => { for (let k = 1; k < pts.length; k++) Lw += pts[k].distanceTo(pts[k - 1]); };
-    pl(leg(zt, zn)); if (belly && paths[1]) { const b = paths[1].map(q => V(q[0], q[1], q[2])); let lb = 0; for (let k = 1; k < b.length; k++) lb += b[k].distanceTo(b[k - 1]); Lw += 2 * lb; }
-    Lw += (belly ? 3 : 2) * (2 * Math.PI * eyeR + 1) + 12; R.wireLen = Lw; R.wireEyeR = eyeR; } // + 2 × 6 mm Drahtenden zurück in den Kanal
   hookGroup.visible = wireGroup.visible = opts.hooks;
 }
 function render3D() {
