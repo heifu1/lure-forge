@@ -195,7 +195,7 @@ h3{font-size:11px;font-weight:600;letter-spacing:.14em;text-transform:uppercase;
     <button class="ib" id="tSec" aria-pressed="false">Schnitt</button>
     <span class="secbox" id="secbox"><input type="range" id="secR" min="-1" max="1" step="0.01" value="0" aria-label="Schnittebene"></span>
     <button class="ib" id="tDim" aria-pressed="true">Maße</button>
-    <button class="ib" id="tHooks" aria-pressed="true">Haken</button>
+    <button class="ib" id="tHooks" aria-pressed="true">Draht &amp; Haken</button>
     <button class="ib" id="tExp" aria-pressed="false">Explosion</button>
     <button class="ib" id="tSwim" aria-pressed="false">Schwimmen</button>
     <span class="sep"></span>
@@ -292,6 +292,7 @@ const SCHEMA = [
     { k: 'chambers', l: 'Ballastkammern (Bleikugeln)', t: 'chk', d: true },
     { k: 'chamberScale', l: 'Ballastkammern – Größe', t: 'rng', min: 0.6, max: 1.15, s: 0.01, d: 1, dp: 0, pct: true },
     { k: 'chanDia', l: 'Drahtkanal-Ø', t: 'rng', min: 1.6, max: 4.5, s: 0.1, d: 3, u: 'mm', dp: 1 },
+    { k: 'wireDia', l: 'Draht-Ø (Edelstahl)', t: 'rng', min: 0.4, max: 1.5, s: 0.05, d: 0.8, u: 'mm', dp: 2 },
     { k: 'branch', l: 'Kanal-Abzweig zur Bauchöse', t: 'chk', d: true },
     { k: 'material', l: 'Material', t: 'sel', o: [['PETG', 'PETG'], ['ASA', 'ASA'], ['PLA', 'PLA'], ['ABS', 'ABS']], d: 'PETG' },
     { k: 'infill', l: 'Infill', t: 'rng', min: 10, max: 100, s: 5, d: 30, u: '%', dp: 0 },
@@ -1150,33 +1151,48 @@ function applyExplode() {
   if (screwGroup) for (const g of screwGroup.children) g.position.x = g.userData.base.x + g.userData.sg * e * (W * 1.7 + 14);
   if (hookGroup) hookGroup.position.y = (meshes.inner ? meshes.inner.position.y : 0) - e * (H * 0.55 + 8);
 }
+// Draht (Vorschau): von unten durch den Abzweig gesteckt (gefaltet → Bauchöse), ein Schenkel nach vorn (Schnuröse an der Nase),
+// einer nach hinten (Öse am Schwanz); danach verklebt. Drillinge mit Sprengring hängen an Bauch- und Schwanzöse.
+let wireGroup = null;
 function buildHooks(off) {
-  if (hookGroup) { hookGroup.parent.remove(hookGroup); hookGroup.traverse(o => { if (o.isMesh) o.geometry.dispose(); }); }
+  for (const g of [hookGroup, wireGroup]) if (g) { g.parent.remove(g); g.traverse(o => { if (o.isMesh) o.geometry.dispose(); }); }
   hookGroup = new THREE.Group(); hookGroup.position.copy(off); lureModel.add(hookGroup);
-  const X = R.X, P_ = R.P, paths = R.info.paths, anchors = [];
-  const len = clamp(P_.L * 0.19, 9, 40), wire = clamp(len * 0.028, 0.3, 1.1), ringR = len * 0.13;
-  if (P_.branch && paths[1]) { // Austritt des Abzweigs: dort, wo der Kanal die Bauchlinie schneidet
+  wireGroup = new THREE.Group(); wireGroup.position.copy(off); lureModel.add(wireGroup);
+  const X = R.X, P_ = R.P, paths = R.info.paths, V = (a, b, c) => new THREE.Vector3(a, b, c);
+  const len = clamp(P_.L * 0.19, 9, 40), hw = clamp(len * 0.028, 0.3, 1.1), ringR = len * 0.13;
+  const rw = clamp((+P_.wireDia || 0.8) / 2, 0.2, 0.8), eyeR = clamp(P_.L * 0.014, 1.4, 3.2);
+  const tube = (pts, r = rw) => { if (pts.length < 2) return; const m = new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts, false, 'centripetal'), Math.max(8, pts.length * 4), r, 8, false), matSteel); m.castShadow = true; wireGroup.add(m); };
+  const eye = (c, rotY) => { const m = new THREE.Mesh(new THREE.TorusGeometry(eyeR, rw, 10, 32), matSteel); m.position.copy(c); m.rotation.y = rotY; wireGroup.add(m); return m; };
+  const at = (p, z) => { let k = 0; while (k < p.length - 2 && p[k + 1][2] < z) k++; const a = p[k], b = p[k + 1], t = clamp((z - a[2]) / ((b[2] - a[2]) || 1), 0, 1); return [0, 1, 2].map(i => a[i] + (b[i] - a[i]) * t); };
+  const main = paths[0], zt = X.z0 + (R.info.tailTrim || 0), zn = X.z1;
+  const pT = at(main, zt), pN = at(main, zn);
+  // Ösen: Schwanz hinter der Stirnfläche, Nase vor der Spitze (Ebene y–z)
+  const cT = V(X.xc, pT[1], zt - 0.3 - eyeR), cN = V(X.xc, pN[1], zn + 0.2 + eyeR);
+  eye(cT, Math.PI / 2); eye(cN, Math.PI / 2);
+  let zj = (zt + zn) / 2, belly = null;
+  if (P_.branch && paths[1]) {
     const p = paths[1], yb = q => X.y(stationAt(X.iz(q[2]))[1]), out = q => q[1] < yb(q);
     const seq = out(p[0]) ? p : p.slice().reverse(); let e = seq[0];
     for (let k = 0; k < seq.length - 1; k++) if (out(seq[k]) && !out(seq[k + 1])) { const a0 = seq[k], a1 = seq[k + 1], d0 = yb(a0) - a0[1], d1 = yb(a1) - a1[1], t = d0 / (d0 - d1); e = [0, 1, 2].map(i => a0[i] + (a1[i] - a0[i]) * t); break; }
-    anchors.push([X.xc, yb(e) - 0.4, e[2]]); }
-  { const zt = X.z0 + (R.info.tailTrim || 0), p = paths[0]; let k = 0; while (k < p.length - 2 && p[k + 1][2] < zt) k++; anchors.push([X.xc, p[k][1], zt - 0.6]); }
-  const n = Math.min(+P_.hooks || 0, anchors.length);
-  // Draht-Ösen an allen Austritten, Haken nach Anzahl (Schwanz zuerst, dann Bauch)
-  const order = anchors.length > 1 ? [anchors[1], anchors[0]] : anchors;
-  order.forEach((a, i) => {
-    const tail = a === anchors[anchors.length - 1], eyeR = wire * 2.6;
-    const eye = new THREE.Mesh(new THREE.TorusGeometry(eyeR, wire * 0.8, 10, 24), matSteel); // Drahtöse
-    eye.position.set(a[0], a[1] - (tail ? 0 : eyeR * 0.6), a[2] - (tail ? eyeR : 0)); eye.rotation.y = tail ? 0 : Math.PI / 2; if (tail) eye.rotation.x = Math.PI / 2; hookGroup.add(eye);
-    if (i >= n) return;
-    const top = eye.position.clone().add(new THREE.Vector3(0, -eyeR, tail ? -eyeR * 0.3 : 0));
-    const ring = new THREE.Mesh(new THREE.TorusGeometry(ringR, wire * 0.9, 10, 32), matRing); // Sprengring
-    ring.position.copy(top).add(new THREE.Vector3(0, -ringR + wire, 0)); ring.rotation.y = tail ? Math.PI / 2 : 0; hookGroup.add(ring);
-    const h = trebleHook(len, wire); h.position.copy(ring.position).add(new THREE.Vector3(0, -ringR + wire, 0)); h.rotation.y = tail ? 0.5 : 0.15; hookGroup.add(h);
+    const j = seq[seq.length - 1]; zj = j[2];
+    const inner = seq.filter(q => !out(q)).map(q => V(q[0], q[1], q[2]));
+    const cB = V(X.xc, e[1] - 0.3 - eyeR, e[2]); eye(cB, Math.PI / 2); belly = cB;
+    for (const sx of [-1, 1]) tube([V(X.xc + sx * rw, cB.y + eyeR, e[2]), V(X.xc + sx * rw, e[1], e[2]), ...inner.map(v => V(v.x + sx * rw, v.y, v.z))]); // zwei Schenkel im Abzweig
+  }
+  const leg = (z0, z1) => { const pts = [at(main, z0)]; for (const q of main) if (q[2] > z0 && q[2] < z1) pts.push(q); pts.push(at(main, z1)); return pts.map(q => V(q[0], q[1], q[2])); };
+  tube([cT.clone().add(V(0, 0, eyeR)), ...leg(zt, zj)]);           // Schenkel nach hinten
+  tube([...leg(zj, zn), cN.clone().add(V(0, 0, -eyeR))]);          // Schenkel nach vorn
+  // Drillinge an Schwanz- und Bauchöse (Anzahl wie Parameter, Schwanz zuerst)
+  const hangs = [V(cT.x, cT.y - eyeR, cT.z)]; if (belly) hangs.push(V(belly.x, belly.y - eyeR, belly.z));
+  hangs.slice(0, Math.min(+P_.hooks || 0, hangs.length)).forEach((top, i) => {
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(ringR, hw * 0.9, 10, 32), matRing); ring.position.copy(top).add(V(0, -ringR + hw, 0)); ring.rotation.y = 0; hookGroup.add(ring);
+    const h = trebleHook(len, hw); h.position.copy(ring.position).add(V(0, -ringR + hw, 0)); h.rotation.y = i ? 0.15 : 0.5; hookGroup.add(h);
   });
-  { const p = paths[0], e = p[p.length - 2], eyeR = wire * 3; // Schnuröse an der Nase
-    const ne = new THREE.Mesh(new THREE.TorusGeometry(eyeR, wire * 0.8, 10, 24), matSteel); ne.position.set(X.xc, e[1], X.z1 + eyeR * 0.9); ne.rotation.y = Math.PI / 2; hookGroup.add(ne); }
-  hookGroup.visible = opts.hooks;
+  // Drahtlänge: Hauptkanal + 2 × Abzweig + 3 Ösen (je Umfang + 6 mm zum Verdrillen/Verkleben)
+  { let Lw = 0; const pl = pts => { for (let k = 1; k < pts.length; k++) Lw += pts[k].distanceTo(pts[k - 1]); };
+    pl(leg(zt, zn)); if (belly && paths[1]) { const b = paths[1].map(q => V(q[0], q[1], q[2])); let lb = 0; for (let k = 1; k < b.length; k++) lb += b[k].distanceTo(b[k - 1]); Lw += 2 * lb; }
+    Lw += (belly ? 3 : 2) * (2 * Math.PI * eyeR + 6); R.wireLen = Lw; R.wireEyeR = eyeR; }
+  hookGroup.visible = wireGroup.visible = opts.hooks;
 }
 function render3D() {
   const X = R.X;
@@ -1189,7 +1205,7 @@ function render3D() {
   // Drahtkanal als Linie (sichtbar durch die Kammern)
   for (const l of chanLines) l.parent.remove(l); chanLines = [];
   buildHooks(off); applyExplode();
-  for (const p of R.info.paths) { const l = new THREE.Line(new THREE.BufferGeometry().setFromPoints(p.map(q => new THREE.Vector3(...q))), new THREE.LineDashedMaterial({ color: 0xff8a2a, dashSize: 2, gapSize: 1.2 })); l.computeLineDistances(); l.position.copy(off); lureModel.add(l); chanLines.push(l); }
+  if (false) for (const p of R.info.paths) { const l = new THREE.Line(new THREE.BufferGeometry().setFromPoints(p.map(q => new THREE.Vector3(...q))), new THREE.LineDashedMaterial({ color: 0xff8a2a, dashSize: 2, gapSize: 1.2 })); l.computeLineDistances(); l.position.copy(off); lureModel.add(l); chanLines.push(l); }
   // Werkzeug
   const T = R.info.tool;
   const tool = setMesh('tool', toolModel, displayGeo(R.toolGeo), matTool); tool.position.set(0, -T.Wp / 2, -T.Lp / 2);
@@ -1367,6 +1383,7 @@ function guideHTML(standalone) {
   <tr><td>Innenteil</td><td>3D-Druck ${P_.material}, ${P_.infill} % Infill</td><td class="n">${fmt(I.innerVol / 1000, 1)} cm³</td><td class="n">${fmt(ph.mInner, 1)} g</td></tr>
   <tr><td>Werkzeugplatte (2 Formen)</td><td>3D-Druck, ${fmt(T.Wp, 0)} × ${fmt(T.Lp, 0)} mm</td><td class="n">${fmt(T.toolVol / 1000, 0)} cm³</td><td class="n">–</td></tr>
   ${P_.screws ? (() => { const sp = screwSpec(P_); return `<tr><td>${sp.n} Senkschrauben</td><td>M3 × ${sp.L} DIN 7991 / ISO 10642, Edelstahl A2, Innensechskant SW 2</td><td class="n">–</td><td class="n">–</td></tr>`; })() : ''}
+  ${R.wireLen ? `<tr><td>Draht</td><td>Edelstahl Ø ${fmt(P_.wireDia || 0.8, 2)} mm, ≈ ${fmt(Math.ceil(R.wireLen / 5) * 5, 0)} mm lang – von unten durch den Abzweig stecken, Ösen Ø ≈ ${fmt(2 * R.wireEyeR, 1)} mm an Bauch, Nase und Schwanz, dann verkleben</td><td class="n">–</td><td class="n">–</td></tr>` : ''}
   <tr><td>2 Hüllenhälften</td><td>Tiefziehen, ${SHEETS[P_.sheet][0]}, ≈ ${fmt(P_.sheetT, 2)} mm nach dem Ziehen</td><td class="n">–</td><td class="n">${fmt(ph.mShell, 1)} g</td></tr></table>
   <h2>Zukaufteile</h2>
   <ul><li>Edelstahldraht ${fmt(P_.wireDia, 1)} mm, ca. ${Math.round(P_.L * 1.15 + 40 + (P_.branch ? 25 : 0))} mm</li><li>${P_.hooks} × Drilling Gr. ${hs.size}, ${P_.hooks + 1} × Sprengring</li>${P_.screws ? `<li>4 × Senkkopfschraube passend zu Kernloch Ø ${fmt(P_.boreDia, 1)} mm (z. B. Kunststoff-/Blechschraube), Kopf ≤ Ø ${fmt(P_.cskDia, 1)} mm</li>` : '<li>Kleber für die Hüllenhälften (z. B. Epoxid)</li>'}<li>${ph.nBalls} × ${BALLS[P_.ballMat][0]}kugel Ø ${fmt(+P_.ballDia, 1)} mm (Startwert, ${fmt(ph.need, 1)} g)</li><li>Epoxid/Klarlack zum Abdichten der Nähte</li></ul>
@@ -1412,7 +1429,7 @@ $('vTool').onclick = () => { viewMode = 'tool'; setPressed('vLure', 0); setPress
 $('bg').onchange = e => { opts.bg = e.target.value; applyView(false); };
 $('tShell').onclick = () => { opts.shell = !opts.shell; setPressed('tShell', opts.shell); applyView(false); };
 $('tExp').onclick = () => { opts.exp = !opts.exp; setPressed('tExp', opts.exp); if (opts.exp && viewMode !== 'lure') $('vLure').click(); };
-$('tHooks').onclick = () => { opts.hooks = !opts.hooks; setPressed('tHooks', opts.hooks); if (hookGroup) hookGroup.visible = opts.hooks; frame = true; };
+$('tHooks').onclick = () => { opts.hooks = !opts.hooks; setPressed('tHooks', opts.hooks); if (hookGroup) hookGroup.visible = opts.hooks; if (wireGroup) wireGroup.visible = opts.hooks; frame = true; };
 $('tSwim').onclick = () => { opts.swim = !opts.swim; setPressed('tSwim', opts.swim); if (!opts.swim) resetSwim(); if (opts.swim && viewMode !== 'lure') $('vLure').click(); };
 $('tSec').onclick = () => { opts.sec = !opts.sec; setPressed('tSec', opts.sec); $('secbox').classList.toggle('on', opts.sec); applyClip(); };
 $('secR').oninput = e => { opts.secV = +e.target.value; applyClip(); };
