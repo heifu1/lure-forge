@@ -336,7 +336,7 @@ const SCHEMA = [
     { k: 'wireDia', l: 'Draht-Ø (Edelstahl)', t: 'rng', min: 0.6, max: 1.6, s: 0.1, d: 1, u: 'mm', dp: 1 },
   ]},
   { sec: 'Farben Innenteil', open: false, items: [
-    { k: 'colInner', l: 'Farbe (einfarbig, ohne AMS)', t: 'col', d: '#a3a7b0' },
+    { k: 'colInner', l: 'Farbe (einfarbig, ohne AMS)', t: 'col', d: '#ff7a1a' },
     { k: 'colorOn', l: 'Mehrfarbig drucken (AMS)', t: 'chk', d: false },
     { k: 'colPreset', l: 'Dekor', t: 'sel', o: [['barsch', 'Barsch'], ['firetiger', 'Firetiger'], ['weissfisch', 'Weißfisch'], ['forelle', 'Forelle'], ['eigene', 'Eigene Farben']], d: 'barsch' },
     { k: 'colBack', l: 'Rücken', t: 'col', d: '#2f4a1f' },
@@ -1075,7 +1075,7 @@ function syncUI() {
   const vis = { chamberScale: P.chambers, lipLen: P.lip, lipWidth: P.lip, lipThick: P.lip, lipAngle: P.lip, lipShape: P.lip,  idxH: P.idx && P.lip, reliefH: P.reliefs, colInner: !P.colorOn, colPreset: P.colorOn, colBack: P.colorOn, colFlank: P.colorOn, colBelly: P.colorOn, colStripe: P.colorOn && P.stripes > 0, colEye: P.colorOn, colLip: P.colorOn && P.lip, splitBack: P.colorOn, splitBelly: P.colorOn, stripes: P.colorOn, stripeW: P.colorOn && P.stripes > 0, idx: P.lip, cutClear: P.lip, rim: P.plenum > 0 };
   for (const k in vis) { const r = document.querySelector(`.row[data-k="${k}"]`); if (r) r.style.display = vis[k] ? '' : 'none'; }
   $('bUndo').disabled = hist.length < 2; $('bRedo').disabled = !fut.length;
-  matShell.color.set(P.shellColor); matInner.color.set(P.colInner || '#a3a7b0');
+  matShell.color.set(P.shellColor); matInner.color.set(P.colInner || '#ff7a1a');
 }
 let buildTimer = null;
 function changed(doCommit) { notes = enforce(P); syncUI(); scheduleBuild(); if (doCommit) commit(); }
@@ -1393,7 +1393,7 @@ async function exportZip() {
     const files = [
       [`${slug()}_Innen.stl`, stl(Rg.innerGeo, ID)],
       [`${slug()}_Werkzeug_Platte.stl`, stl(Rg.toolGeo, ID)],
-      [`${slug()}_Innen${Rg.triZone ? '_mehrfarbig' : ''}.3mf`, await make3MF('Innenteil', Rg.innerGeo, ID, String(P.colInner || '#a3a7b0').toUpperCase() + 'FF', Rg.triZone ? Object.assign({ tz: Rg.triZone }, amsSlots(P, Rg.zonesUsed)) : null)],
+      [`${slug()}_Innen${Rg.triZone ? '_mehrfarbig' : ''}.3mf`, await make3MF('Innenteil', Rg.innerGeo, ID, String(P.colInner || '#ff7a1a').toUpperCase() + 'FF', Rg.triZone ? Object.assign({ tz: Rg.triZone }, amsSlots(P, Rg.zonesUsed)) : null)],
       [`${slug()}_Werkzeug_Platte.3mf`, await make3MF('Werkzeug', Rg.toolGeo, (x, y, z) => [y, z, x], '#6D8F99FF')],
       ...(Rg.pieceGeos ? (() => { const a = amsSlots(P, Rg.zonesUsed); return Rg.pieceGeos.map(pg => [`Innen_Farbteile/Filament${a.zoneSlot[pg.zn]}_${ZONES[pg.zn][1].replace('ü', 'ue')}.stl`, stl(pg.geo, ID)]); })() : []),
       ['Bauanleitung.html', enc.encode(guideHTML(true))], ['parameter.json', enc.encode(JSON.stringify(P, null, 2))]];
