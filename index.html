@@ -291,7 +291,8 @@ const SCHEMA = [
   { sec: 'Innenteil (3D-Druck)', open: false, items: [
     { k: 'chambers', l: 'Ballastkammern (Bleikugeln)', t: 'chk', d: true },
     { k: 'chamberScale', l: 'Ballastkammern – Größe', t: 'rng', min: 0.6, max: 1.15, s: 0.01, d: 1, dp: 0, pct: true },
-    { k: 'chanDia', l: 'Drahtkanal-Ø', t: 'rng', min: 1.6, max: 4.5, s: 0.1, d: 3, u: 'mm', dp: 1 },
+    { k: 'chanDia', l: 'Drahtkanal Breite', t: 'rng', min: 1.6, max: 4.5, s: 0.1, d: 3, u: 'mm', dp: 1 },
+    { k: 'chanLen', l: 'Drahtkanal Höhe (Langloch, im Schnitt)', t: 'rng', min: 1.6, max: 8, s: 0.1, d: 4.4, u: 'mm', dp: 1 },
     { k: 'wireDia', l: 'Draht-Ø (Edelstahl)', t: 'rng', min: 0.4, max: 1.5, s: 0.05, d: 0.8, u: 'mm', dp: 2 },
     { k: 'branch', l: 'Kanal-Abzweig zur Bauchöse', t: 'chk', d: true },
     { k: 'material', l: 'Material', t: 'sel', o: [['PETG', 'PETG'], ['ASA', 'ASA'], ['PLA', 'PLA'], ['ABS', 'ABS']], d: 'PETG' },
@@ -377,6 +378,8 @@ function enforce(P) {
   if (P.lipThick < 3 * n) { P.lipThick = +(3 * n).toFixed(1); notes.lipThick = 'min. 3 × Düse'; }
   if (P.cskDia < P.boreDia + 1) { P.cskDia = +(P.boreDia + 1).toFixed(1); notes.cskDia = '> Kernloch'; }
   if (P.chanDia < P.wireDia + 0.4) { P.chanDia = +(P.wireDia + 0.4).toFixed(1); notes.chanDia = '≥ Draht + 0,4'; }
+  if (!(P.chanLen >= P.chanDia)) { P.chanLen = P.chanDia; notes.chanLen = '≥ Breite'; }
+  if (P.chanLen < 2 * P.wireDia + 0.4) notes.chanLen = 'zu eng für 2 Drähte nebeneinander';
   if (P.lipWidth > P.L * 0.35) { P.lipWidth = +(P.L * 0.35).toFixed(1); notes.lipWidth = 'max.'; }
   if (P.formGap < P.H * 1.05 + 8) { notes.formGap = 'Formen zu dicht'; }
   return notes;
@@ -554,6 +557,18 @@ function tubeGeo(pts, r, seg) {
   }
   return loftRings(rings);
 }
+// Langloch-Kanal: Querschnitt als Stadion – Breite 2a quer zur Mittelebene (x), Länge 2b in der Schnittebene (y–z, quer zur Bahn)
+function slotTubeGeo(pts, a, b, seg) {
+  const rings = [], s = Math.max(0, b - a);
+  for (let i = 0; i < pts.length; i++) {
+    const p0 = pts[Math.max(0, i - 1)], p1 = pts[Math.min(pts.length - 1, i + 1)];
+    let ty = p1[1] - p0[1], tz = p1[2] - p0[2]; const l = Math.hypot(ty, tz) || 1; ty /= l; tz /= l;
+    const Ny = -tz, Nz = ty, ring = []; // in-plane Normale
+    for (let k = 0; k < seg; k++) { const t = 2 * Math.PI * (k + 0.37) / seg, cx = Math.cos(t) * a, cn = Math.sin(t) * a + (Math.sin(t) >= 0 ? s : -s); ring.push([pts[i][0] + cx, pts[i][1] + Ny * cn, pts[i][2] + Nz * cn]); }
+    rings.push(ring);
+  }
+  return loftRings(rings);
+}
 function chaikinClosed(poly, it) { let o = poly; for (let k = 0; k < it; k++) { const q = []; for (let i = 0; i < o.length; i++) { const a = o[i], b = o[(i + 1) % o.length]; q.push([0.75 * a[0] + 0.25 * b[0], 0.75 * a[1] + 0.25 * b[1]], [0.25 * a[0] + 0.75 * b[0], 0.25 * a[1] + 0.75 * b[1]]); } o = q; } return o; }
 
 /* =====================================================================
@@ -622,12 +637,12 @@ function windowPolys(P, X) {
 // Schwanzspitze: dort, wo der Kanal dicker als der Körper ist, würde er die Spitze zerfransen.
 // Innenteil, Werkzeugform und Hülle enden plan an dieser Stelle → Kanal tritt mittig aus, Draht lässt sich einkleben.
 function tailCut(P, X) {
-  const p = channelPaths(P, X)[0], rc = P.chanDia / 2, wall = 0.5;
+  const p = channelPaths(P, X)[0], rc = Math.max(P.chanDia, P.chanLen || 0) / 2, ra = P.chanDia / 2, wall = 0.5;
   for (let z = X.z0; z < X.z0 + 30; z += 0.1) {
     let k = 0; while (k < p.length - 2 && p[k + 1][2] < z) k++;
     const a0 = p[k], a1 = p[k + 1], t = clamp((z - a0[2]) / ((a1[2] - a0[2]) || 1), 0, 1), yc = a0[1] + (a1[1] - a0[1]) * t;
     const st = stationAt(X.iz(z)), yB = X.y(st[1]), yT = X.y(st[2]);
-    if (yT - yc >= rc + wall && yc - yB >= rc + wall && X.w(yc, z) >= rc + wall) return z;
+    if (yT - yc >= rc + wall && yc - yB >= rc + wall && X.w(yc, z) >= ra + wall) return z;
   }
   return X.z0;
 }
@@ -708,7 +723,7 @@ function buildInner(P, X, q) {
   const winPolys = P.chambers ? windowPolys(P, X) : [], wx0 = X.xc - P.W, wx1 = X.xc + P.W, cuts = [];
   info.chamberVol = 0;
   if (winPolys.length) { const W = M.union(winPolys.map(pp => toManifold(prismX(pp, wx0, wx1)))); info.chamberVol = E.intersect(W).volume(); cuts.push(W); }
-  for (const p of paths) cuts.push(toManifold(tubeGeo(p, rc, q.seg)));
+  for (const p of paths) cuts.push(toManifold(slotTubeGeo(p, P.chanDia / 2, Math.max(P.chanDia, P.chanLen || 0) / 2, q.seg + 4)));
   for (const s of holePts(P, X)) for (const sg of [1, -1]) {
     const xs = s.xs, rb = P.boreDia / 2, R = P.cskDia / 2, dcs = R - rb, seg = q.seg * 2;
     cuts.push(cylX(X.xc + sg * (xs - P.boreDepth), X.xc + sg * (xs + 1), rb, rb, s.y, s.z, seg));
@@ -949,11 +964,11 @@ function checks(R, PH) {
   out.push([g(R.innerOK && R.toolOK), 'Wasserdicht / manifold', R.innerOK && R.toolOK ? 'Innenteil und Werkzeug geschlossen (Manifold-CSG)' : 'Geometriefehler']);
   // Kanalwand
   let minWall = Infinity, at = 0;
-  for (const p of I.paths[0]) { const z = p[2], y = p[1]; if (z < X.z0 + 0.12 * P.L || z > X.z1 - 0.05 * P.L) continue; const s = stationAt(X.iz(z)); const top = X.y(s[2]) - y, side = X.w(y, z); const m = Math.min(top, side) - P.chanDia / 2; if (m < minWall) { minWall = m; at = z - X.z0; } }
+  for (const p of I.paths[0]) { const z = p[2], y = p[1]; if (z < X.z0 + 0.12 * P.L || z > X.z1 - 0.05 * P.L) continue; const s = stationAt(X.iz(z)); const top = X.y(s[2]) - y, side = X.w(y, z); const m = Math.min(top - Math.max(P.chanDia, P.chanLen || 0) / 2, side - P.chanDia / 2); if (m < minWall) { minWall = m; at = z - X.z0; } }
   out.push([g(minWall >= 0.8, minWall >= 0.45), 'Wand um den Drahtkanal', `min. ${fmt(minWall, 1)} mm bei ${fmt(at, 0)} mm vom Schwanz (Schwanzspitze/Nase ausgenommen)`]);
   if (minWall < 0.8) hints.push('Drahtkanal dünner wählen oder Körper höher/breiter – sonst druckt die Kanalwand zu dünn.');
   // Kammern ↔ Kanal
-  const rc = P.chanDia / 2; let kc = Infinity;
+  const rc = Math.max(P.chanDia, P.chanLen || 0) / 2; let kc = Infinity;
   for (const p of I.paths.flat()) for (const poly of I.winPolys) { for (let i = 0; i < poly.length; i++) { const a = poly[i], b = poly[(i + 1) % poly.length]; const t = clamp(((p[2] - a[0]) * (b[0] - a[0]) + (p[1] - a[1]) * (b[1] - a[1])) / ((b[0] - a[0]) ** 2 + (b[1] - a[1]) ** 2 || 1), 0, 1); kc = Math.min(kc, Math.hypot(p[2] - a[0] - t * (b[0] - a[0]), p[1] - a[1] - t * (b[1] - a[1])) - rc); } }
   if (P.chambers) out.push([g(kc >= 0.5, kc >= 0.2), 'Steg zwischen Kammern und Kanal', `min. ${fmt(kc, 1)} mm`]);
   if (kc < 0.5) hints.push('Ballastkammern verkleinern – der Steg zum Drahtkanal wird zu dünn.');
@@ -1168,11 +1183,13 @@ function buildHooks(off) {
   const pT = at(main, zt), pN = at(main, zn);
   // EIN durchgehender Draht: Ende im Schwanzkanal → Schwanzöse → nach vorn bis zur Kreuzung → Abzweig hinunter → Bauchöse →
   // Abzweig hinauf → nach vorn → Schnuröse an der Nase → Ende zurück in den Nasenkanal (verklebt)
-  const loop = (E, d, xs, xe) => { // Öse: aus Punkt E in Richtung d hinaus, Kreis in der y–z-Ebene, zurück nach E; x wandert von xs nach xe
-    const c = E.clone().addScaledVector(d, 0.3 + eyeR), out = [], a0 = Math.atan2(-d.y, -d.z), n = 28;
-    out.push(V(xs, E.y, E.z), V(xs, E.y + d.y * 0.3, E.z + d.z * 0.3));
-    for (let k = 0; k <= n; k++) { const a = a0 + (k / n) * 2 * Math.PI, f = k / n; out.push(V(xs + (xe - xs) * f, c.y + eyeR * Math.sin(a), c.z + eyeR * Math.cos(a))); }
-    out.push(V(xe, E.y + d.y * 0.3, E.z + d.z * 0.3), V(xe, E.y, E.z)); return { pts: out, c };
+  // Doppelte Abschnitte liegen in der Schnittebene nebeneinander (im Langloch), versetzt entlang der In-Plane-Normalen
+  const offs = (pts, sft) => pts.map((v, k) => { const a = pts[Math.max(0, k - 1)], b = pts[Math.min(pts.length - 1, k + 1)]; let ty = b.y - a.y, tz = b.z - a.z; const l = Math.hypot(ty, tz) || 1; return V(v.x, v.y - tz / l * sft, v.z + ty / l * sft); });
+  const loop = (E, d, s0, s1) => { // Öse: von E+N·s0 hinaus, Kreis in der y–z-Ebene, zurück nach E+N·s1 (N ⟂ d in der Ebene)
+    const Ny = -d.z, Nz = d.y, c = E.clone().addScaledVector(d, 0.3 + eyeR), out = [], a0 = Math.atan2(-d.y, -d.z), n = 28;
+    out.push(V(X.xc, E.y + Ny * s0, E.z + Nz * s0), V(X.xc, E.y + Ny * s0 * 0.5 + d.y * 0.3, E.z + Nz * s0 * 0.5 + d.z * 0.3));
+    for (let k = 1; k < n; k++) { const a = a0 + (k / n) * 2 * Math.PI; out.push(V(X.xc, c.y + eyeR * Math.sin(a), c.z + eyeR * Math.cos(a))); }
+    out.push(V(X.xc, E.y + Ny * s1 * 0.5 + d.y * 0.3, E.z + Nz * s1 * 0.5 + d.z * 0.3), V(X.xc, E.y + Ny * s1, E.z + Nz * s1)); return { pts: out, c };
   };
   let zj = (zt + zn) / 2, belly = null, branchUp = [], eB = null;
   if (P_.branch && paths[1]) {
@@ -1183,19 +1200,20 @@ function buildHooks(off) {
     branchUp = [V(e[0], e[1], e[2]), ...seq.filter(q => !out(q)).map(q => V(q[0], q[1], q[2]))]; // vom Bauch zur Kreuzung
   }
   const leg = (z0, z1) => { const pts = [at(main, z0)]; for (const q of main) if (q[2] > z0 + 0.3 && q[2] < z1 - 0.3) pts.push(q); pts.push(at(main, z1)); return pts.map(q => V(q[0], q[1], q[2])); };
-  const xo = rw * 1.05, W = [];
-  const tuckT = leg(zt, Math.min(zt + 6, zj - 1)).reverse().map(v => V(v.x - xo, v.y, v.z)); // Drahtende im Schwanzkanal
-  W.push(...tuckT);
-  const lt = loop(V(X.xc, pT[1], zt), V(0, 0, -1), X.xc - xo, X.xc + xo); W.push(...lt.pts);
+  const so = rw * 1.08, W = [];
+  W.push(...offs(leg(zt, Math.min(zt + 6, zj - 1)), -so).reverse());                         // Ende im Schwanzkanal
+  const lt = loop(V(X.xc, pT[1], zt), V(0, 0, -1), so, -so); W.push(...lt.pts);              // Schwanzöse (N bei d=−z zeigt nach −y → Vorzeichen gespiegelt)
   if (eB) {
-    W.push(...leg(zt, zj).map(v => V(v.x + xo, v.y, v.z)).slice(1));
-    W.push(...branchUp.slice().reverse().map(v => V(v.x + xo, v.y, v.z)).slice(1));            // hinunter
-    const lb = loop(V(X.xc, eB[1], eB[2]), V(0, -1, 0), X.xc + xo, X.xc - xo); W.push(...lb.pts.slice(1)); belly = lb.c;
-    W.push(...branchUp.map(v => V(v.x - xo, v.y, v.z)).slice(1));                               // hinauf
-    W.push(...leg(zj, zn).map(v => V(v.x - xo * 0.0, v.y, v.z)).slice(1));
-  } else W.push(...leg(zt, zn).slice(1));
-  const ln = loop(V(X.xc, pN[1], zn), V(0, 0, 1), X.xc, X.xc + xo * 2); W.push(...ln.pts.slice(1));
-  W.push(...leg(Math.max(zn - 6, zj + 1), zn).reverse().map(v => V(v.x + xo * 2, v.y, v.z)).slice(1)); // Drahtende zurück in den Nasenkanal
+    W.push(...offs(leg(zt, zj), so).slice(1));                                                 // nach vorn bis zur Kreuzung
+    W.push(...offs(branchUp, so).reverse().slice(1));                                          // Abzweig hinunter
+    const lb = loop(V(X.xc, eB[1], eB[2]), V(0, -1, 0), 0, 0); belly = lb.c;
+    const bu = offs(branchUp, so)[0], bd = offs(branchUp, -so)[0];
+    W.push(bu, ...lb.pts.slice(2, -2), bd);                                                    // Bauchöse
+    W.push(...offs(branchUp, -so).slice(1));                                                   // Abzweig hinauf
+    W.push(...offs(leg(zj, zn), -so).slice(1));                                                // nach vorn
+  } else W.push(...offs(leg(zt, zn), so).slice(1));
+  const ln = loop(V(X.xc, pN[1], zn), V(0, 0, 1), so, -so); W.push(...ln.pts.slice(1));      // Schnuröse
+  W.push(...offs(leg(Math.max(zn - 6, zj + 1), zn), so).reverse().slice(1));                 // Ende zurück in den Nasenkanal
   const clean = [W[0]]; for (const v of W) if (v.distanceTo(clean[clean.length - 1]) > 0.05) clean.push(v);
   { const m = new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(clean, false, 'centripetal'), clean.length * 4, rw, 8, false), matSteel); m.castShadow = true; wireGroup.add(m); }
   const cT = lt.c, cN = ln.c;
