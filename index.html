@@ -1083,22 +1083,26 @@ function trebleHook(len, wire) {
   g.traverse(o => { if (o.isMesh) o.castShadow = true; });
   return g;
 }
-// Senkkopfschrauben in allen aktiven Löchern, beidseitig (Kopf bündig auf der Hülle)
+// Senkkopf-Innensechskantschrauben (ISO 10642-Art) – nur wenn „Schraubenlöcher“ aktiv, beidseitig
+// Kopf Ø ≈ 2 × Gewinde-Ø, sitzt im 90°-Kegel so tief, wie die Senkung breiter ist als der Kopf
 let screwGroup = null;
 function buildScrews(off) {
   if (screwGroup) { screwGroup.parent.remove(screwGroup); screwGroup.traverse(o => { if (o.isMesh) o.geometry.dispose(); }); }
   screwGroup = new THREE.Group(); screwGroup.position.copy(off); lureModel.add(screwGroup);
-  const P_ = R.P, X = R.X, R0 = P_.cskDia / 2 - 0.15, r = Math.max(0.6, P_.boreDia / 2 + 0.3), hh = Math.max(0.3, R0 - r), Ls = P_.boreDepth + 1;
-  const prof = [[0, 0], [R0, 0], [R0, 0.15], [r, 0.15 + hh], [r, Ls - r * 0.8], [r * 0.25, Ls], [0, Ls]].map(([a, b]) => new THREE.Vector2(a, b));
-  const lathe = new THREE.LatheGeometry(prof, 36);
+  const P_ = R.P, X = R.X; if (!P_.screws) return;
+  const d = clamp(P_.boreDia * 1.15, 1.6, 4), r = d / 2, Rh = Math.min(d, P_.cskDia / 2 - 0.1), hh = Rh - r, Ls = P_.boreDepth + 0.5;
+  const sink = Math.max(0, P_.cskDia / 2 - Rh) + P_.sheetT; // Kopf liegt unter der Hüllenoberfläche im Kegel
+  const prof = [[0, 0], [Rh, 0], [r, hh], [r, Ls - r * 0.6], [r * 0.3, Ls], [0, Ls]].map(([a, b]) => new THREE.Vector2(a, b));
+  const lathe = new THREE.LatheGeometry(prof, 32), sw = d * 0.45; // Schlüsselweite Innensechskant
+  const hex = new THREE.CylinderGeometry(sw / Math.sqrt(3), sw / Math.sqrt(3), Math.min(hh * 0.9, d * 0.5), 6);
   for (const h of holePts(P_, X)) for (const sg of [1, -1]) {
     const g = new THREE.Group(), m = new THREE.Mesh(lathe, matSteel); m.castShadow = true; g.add(m);
-    for (const a of [0, Math.PI / 2]) { const sl = new THREE.Mesh(new THREE.BoxGeometry(R0 * 1.25, 0.5, R0 * 0.22), matSlot); sl.position.y = 0.2; sl.rotation.y = a; g.add(sl); } // Kreuzschlitz
+    const hx = new THREE.Mesh(hex, matSlot); hx.position.y = Math.min(hh * 0.9, d * 0.5) / 2 - 0.02; g.add(hx);
     g.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), new THREE.Vector3(-sg, 0, 0)); // Achse nach innen
-    g.position.set(X.xc + sg * (h.xs + P_.sheetT), h.y, h.z); g.userData.base = g.position.clone(); g.userData.sg = sg; screwGroup.add(g);
+    g.position.set(X.xc + sg * (h.xs + P_.sheetT - sink + P_.sheetT * 0), h.y, h.z); g.userData.base = g.position.clone(); g.userData.sg = sg; screwGroup.add(g);
   }
 }
-const matSlot = new THREE.MeshStandardMaterial({ color: 0x1a1b1f, metalness: 0.6, roughness: 0.6 });
+const matSlot = new THREE.MeshStandardMaterial({ color: 0x0c0d10, metalness: 0.4, roughness: 0.7 });
 // Explosionsansicht: Hüllenhälften seitlich, Schrauben weiter außen, Haken nach unten
 let expV = 0;
 function applyExplode() {
