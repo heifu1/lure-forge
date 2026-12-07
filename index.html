@@ -753,11 +753,15 @@ function contours(fn, z0, z1, y0, y1, h) {
   return loops;
 }
 // Indexlinie: Rand der Zone, in der die Schaufel (+ Schnittspiel) die Hülle durchdringt – auf der rechten Formhälfte
+// Schaufel-Ausschnitt: Schnittzugabe nur in Breite und Länge. Quer zur Platte (Dicke) nur 0,1 mm – sonst wird der Ausschnitt
+// bei flachem Durchtrittswinkel um Zugabe/sin(Winkel) länger und es entsteht ein großer Spalt hinter der Schaufel.
+const LIP_CT = 0.1;
 function indexLines(P, X) {
   if (!P.lip) return [];
   const F = lipFrame(P, X), c = P.cutClear + P.sheetT * 0.5;
   const z0 = F.C[2] - 12, z1 = X.z1 + 2, y0 = Math.max(-10, F.C[1] - P.lipLen - 5), y1 = F.C[1] + 12;
-  const inside = (z, y) => { const w = X.w(y, z); if (w <= 0.02) return false; return lipSDF(P, F, [X.xc + w + P.sheetT * 0.5, y, z]) < c; };
+  const Pt = Object.assign({}, P, { lipThick: P.lipThick + 2 * (LIP_CT - c) }); // Zugabe c nur in Breite/Länge, quer zur Platte nur LIP_CT
+  const inside = (z, y) => { const w = X.w(y, z); if (w <= 0.02) return false; return lipSDF(Pt, F, [X.xc + w + P.sheetT * 0.5, y, z]) < c; };
   const loops = contours(inside, z0, z1, y0, y1, 0.1);
   const lines = [];
   for (const l0 of loops) {
@@ -800,7 +804,7 @@ function buildTool(P, X, q) {
     // begrenzt auf den Ausschnitt (Schaufel + Schnittzugabe) → die Kante formt sich in der Hülle als Stufe ab
     info.idx = indexLines(P, X);
     const F = lipFrame(P, X), c = P.cutClear + P.sheetT * 0.5;
-    const Pe = Object.assign({}, P, { lipWidth: P.lipWidth + 2 * c, lipThick: P.lipThick + 2 * c, lipLen: P.lipLen + c });
+    const Pe = Object.assign({}, P, { lipWidth: P.lipWidth + 2 * c, lipThick: P.lipThick + 2 * LIP_CT, lipLen: P.lipLen + c });
     const slab = toManifold(lipGeo(Pe, Object.assign({}, F, { root: F.ue + c }), q));
     const pad = toManifold(envelopeGeo(X, q, P.idxH)).intersect(slab).trimByPlane([1, 0, 0], X.xc + 0.05); // knapp über der Trennebene: keine deckungsgleichen Flächen mit der Stufe
     add.push(pad);
@@ -902,7 +906,7 @@ function shellPreview(P, X, q) {
   if (bores.length) { const B = M.union(bores).asOriginal(); drop.add(B.originalID()); S = S.subtract(B); }
   if (P.lip) { // Ausschnitt für die Schaufel – gleiche Kontur wie Versatz/Indexlinie im Werkzeug
     const F = lipFrame(P, X), c = P.cutClear + t * 0.5;
-    const Pe = Object.assign({}, P, { lipWidth: P.lipWidth + 2 * c, lipThick: P.lipThick + 2 * c, lipLen: P.lipLen + c + 5 });
+    const Pe = Object.assign({}, P, { lipWidth: P.lipWidth + 2 * c, lipThick: P.lipThick + 2 * LIP_CT, lipLen: P.lipLen + c + 5 });
     const L = toManifold(lipGeo(Pe, Object.assign({}, F, { root: F.ue + c }), q)).asOriginal(); drop.add(L.originalID()); S = S.subtract(L);
   }
   const cap = (p, a) => Math.abs(p[a] - X.xc) < 1e-3 || (cut && Math.abs(p[a + 2] - zt) < 1e-3);
