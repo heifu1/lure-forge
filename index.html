@@ -303,7 +303,12 @@ const SCHEMA = [
     { k: 'boreDia', l: 'Kernloch-Ø', t: 'rng', min: 1.2, max: 4, s: 0.1, d: 2.4, u: 'mm', dp: 1 },
     { k: 'seal', l: 'TPU-Dichtung in den Senkungen (AMS)', t: 'chk', d: true },
     { k: 'sealD', l: 'TPU-Schichtdicke unter der Senkung', t: 'rng', min: 0.4, max: 2.5, s: 0.1, d: 1.2, u: 'mm', dp: 1 },
-    { k: 'sealW', l: 'TPU-Rand über die Senkung hinaus', t: 'rng', min: 0, max: 2, s: 0.1, d: 0.6, u: 'mm', dp: 1 },
+    { k: 'sealW', l: 'TPU-Rand über die Senkung hinaus', t: 'rng', min: 0, max: 2, s: 0.1, d: 0, u: 'mm', dp: 1 },
+    { k: 'seam', l: 'TPU-Dichtleiste an der Fügenaht (erhaben)', t: 'chk', d: true },
+    { k: 'seamW', l: 'Dichtleiste Breite', t: 'rng', min: 1, max: 8, s: 0.1, d: 3, u: 'mm', dp: 1 },
+    { k: 'sealH', l: 'Überstand der Dichtflächen (Pressung)', t: 'rng', min: 0, max: 0.6, s: 0.05, d: 0.25, u: 'mm', dp: 2 },
+    { k: 'lipSeal', l: 'TPU-Fläche um die Schaufel', t: 'chk', d: true },
+    { k: 'lipSealM', l: 'TPU-Fläche Rand um die Schaufel', t: 'rng', min: 1, max: 10, s: 0.5, d: 4, u: 'mm', dp: 1 },
     { k: 'colSeal', l: 'Farbe TPU', t: 'col', d: '#222326' },
     { k: 'cskDia', l: 'Senkung-Ø (90°)', t: 'rng', min: 3, max: 12, s: 0.1, d: 8, u: 'mm', dp: 1 },
     { k: 'boreDepth', l: 'Bohrtiefe ab Oberfläche', t: 'rng', min: 3, max: 14, s: 0.1, d: 7, u: 'mm', dp: 1 },
@@ -436,9 +441,10 @@ const RES = { norm: { dz: 1.0, nv: 22, seg: 20 }, export: { dz: 0.4, nv: 44, seg
 function envSections(X, q, off = 0) {
   const out = [], nz = Math.max(8, Math.ceil((SZN - SZ0) / q.dz));
   const sec = (Zt, scale) => {
-    const s = stationAt(Zt), yB = X.y(s[1]) - off, yT = X.y(s[2]) + off, ym = (yB + yT) / 2, pts = [];
+    const s = stationAt(Zt); let yB = X.y(s[1]) - off, yT = X.y(s[2]) + off; const ym = (yB + yT) / 2, pts = [];
+    if (yT - yB < 0.2) { yB = ym - 0.1; yT = ym + 0.1; } // negativer Versatz an dünnen Stellen: nicht umklappen
     for (let j = 0; j <= q.nv; j++) {
-      const v = (1 - Math.cos(Math.PI * j / q.nv)) / 2, w = (j === 0 || j === q.nv) ? 0 : gAt(s, v) * Math.sqrt(v * (1 - v)) * X.sW + off;
+      const v = (1 - Math.cos(Math.PI * j / q.nv)) / 2, w = (j === 0 || j === q.nv) ? 0 : Math.max(0.03, gAt(s, v) * Math.sqrt(v * (1 - v)) * X.sW + off);
       pts.push([w * scale, ym + (yB + (yT - yB) * v - ym) * scale]);
     }
     return { z: X.z(Zt), pts };
@@ -652,6 +658,39 @@ function tailCut(P, X) {
 }
 // Farbzonen: Innenteil in Stücke je Zone teilen (Volumen-Schnitt) und wieder vereinen – jedes Stück behält seine
 // Herkunfts-ID → jedes Dreieck der Oberfläche kennt seine Zone, Grenzen verlaufen sauber auf Dreieckskanten
+function stripeBars(P, X) {
+  const bars = [];
+  for (let i = 0; i < P.stripes; i++) {
+    const zc = X.z0 + (X.z1 - X.z0) * (0.22 + 0.56 * (P.stripes === 1 ? 0.5 : i / (P.stripes - 1))), w = P.stripeW;
+    const st = stationAt(X.iz(zc)), yB = X.y(st[1]), yT = X.y(st[2]), yl = yB + (yT - yB) * 0.3, sl = (yT - yl) * 0.25;
+    bars.push([[zc - w * 0.3, yl], [zc + w * 0.3, yl], [zc + w / 2 - sl, yT + 6], [zc - w / 2 - sl, yT + 6]]);
+  }
+  return bars;
+}
+// Zone eines Oberflächenpunkts analytisch (Ersatz, falls das aus Stücken zusammengesetzte Netz nicht geschlossen wird)
+function zoneAt(P, X, F, p, bars) {
+  const [x, y, z] = p, dl = P.lip ? lipSDF(P, F, p) : 1;
+  if (sealOn(P)) {
+    // nur nahe der Außenhaut (TPU-Schicht), nicht an Kammer- oder Kanalwänden im Inneren
+    const stn = stationAt(X.iz(clamp(z, X.z0, X.z1 - 0.5))), yb = X.y(stn[1]), yt = X.y(stn[2]), wv = X.w(clamp(y, yb + 0.01, yt - 0.01), z);
+    const ds = Math.min(wv - Math.abs(x - X.xc), yt - y, y - yb), nearSkin = ds <= P.sealD + 0.15;
+    for (const s of holePts(P, X)) { const r = Math.hypot(y - s.y, z - s.z), R = P.cskDia / 2; if (r <= R + P.sealW && Math.abs(x - X.xc) >= s.xs - (R - P.boreDia / 2) - P.sealD * 1.5 - 0.5) return 6; }
+    if (nearSkin && P.seam && Math.abs(x - X.xc - 0.0137) < P.seamW / 2 && dl > 0.03) return 6;
+    if (nearSkin && P.lip && P.lipSeal && dl > 0.4) { const m = P.lipSealM + 0.037; if (lipSDF(Object.assign({}, P, { lipWidth: P.lipWidth + 2 * m, lipThick: P.lipThick + 2 * m, lipLen: P.lipLen + m }), Object.assign({}, F, { ue: F.ue + m }), p) < 0) return 6; }
+  }
+  if (!P.colorOn) return 7;
+  if (P.lip && dl <= 0.05) return 5;
+  { const hs = holePts(P, X), e = hs.reduce((a, b) => (b.z > a.z ? b : a), hs[0]); if (e && Math.hypot(y - e.y, z - e.z) <= P.cskDia / 2 + 1.2) return 4; }
+  for (const b of bars) { let c = false; for (let i = 0, j = b.length - 1; i < b.length; j = i++) { const [zi, yi] = b[i], [zj, yj] = b[j]; if ((yi > y) !== (yj > y) && z < (zj - zi) * (y - yi) / (yj - yi) + zi) c = !c; } if (c) return 3; }
+  const st = stationAt(X.iz(clamp(z, X.z0, X.z1 - 0.5))), yB = X.y(st[1]), yT = X.y(st[2]), f = (y - yB) / ((yT - yB) || 1);
+  if (f > P.splitBack) return 0; if (f < Math.min(P.splitBelly, P.splitBack - 0.02)) return 2; return 1;
+}
+function classifyColored(P, X, inner, fine) {
+  const F = lipFrame(P, X), bars = P.stripes > 0 ? stripeBars(P, X) : [];
+  const g = toGeo(inner.refineToLength(fine ? 0.45 : 1.0)), p = g.attributes.position.array, ix = g.index.array, tz = new Uint8Array(ix.length / 3);
+  for (let t = 0; t < tz.length; t++) { const a = ix[t * 3] * 3, b = ix[t * 3 + 1] * 3, c = ix[t * 3 + 2] * 3; tz[t] = zoneAt(P, X, F, [(p[a] + p[b] + p[c]) / 3, (p[a + 1] + p[b + 1] + p[c + 1]) / 3, (p[a + 2] + p[b + 2] + p[c + 2]) / 3], bars); }
+  return { geo: g, triZone: tz };
+}
 function colorZones(P, X, q, inner, F) {
   const z0 = X.z0 - 3, z1 = X.z1 + Math.max(10, P.lipLen + 8), xa = X.xc - P.W - 5, xb = X.xc + P.W + 5;
   const line = (z, f) => { const st = stationAt(X.iz(clamp(z, X.z0, X.z1 - 0.5))), yB = X.y(st[1]), yT = X.y(st[2]); return yB + (yT - yB) * f; };
@@ -667,6 +706,12 @@ function colorZones(P, X, q, inner, F) {
         const cone = M.cylinder(dcs + 2 + sh, rb, R + 2, 64).rotate([0, sg > 0 ? 90 : -90, 0]).translate([X.xc + sg * (s.xs - dcs - sh), s.y, s.z]);
         rs.push(cone.intersect(cylX(X.xc + sg * (s.xs - dcs - sh - 1), X.xc + sg * (s.xs + 2), Rz, Rz, s.y, s.z, 64)));
       }
+    }
+    // Fügenaht-Leiste und Fläche um die Schaufel: Schicht von sealD unter der Hüllkurve bis zur erhabenen Oberfläche, ohne die Schaufel
+    const sR = sealRegions(P, X, q);
+    if (sR.length) {
+      const layer = toManifold(envelopeGeo(X, q, P.sealH + 0.05)).subtract(toManifold(envelopeGeo(X, q, -P.sealD))).intersect(M.union(sR)).subtract(sealKeepOut(P, X, q, F));
+      rs.push(layer);
     }
     solids.push([6, M.union(rs)]);
   }
@@ -722,6 +767,25 @@ function assembleColored(pieces, innerID) {
   const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(pos), 3)); g.setIndex(new THREE.BufferAttribute(new Uint32Array(tri), 1)); g.computeVertexNormals();
   return { geo: g, triZone: Uint8Array.from(zone) };
 }
+// TPU-Dichtflächen (nur bei Verschraubung + Dichtung): Leiste entlang der Fügenaht der beiden Hüllenhälften (Mittelebene)
+// und eine größere Fläche rund um die Schaufel. Beide stehen um sealH über die Hüllkurve (werden von der Hülle gepresst).
+function sealRegions(P, X, q) {
+  const out = []; if (!sealOn(P)) return out;
+  const zA = X.z0 - 5, zB = X.z1 + Math.max(10, P.lipLen + 10);
+  if (P.seam) out.push(M.cube([P.seamW, 200, zB - zA]).translate([X.xc - P.seamW / 2 + 0.0137, -80, zA]));
+  if (P.lip && P.lipSeal) {
+    const F = lipFrame(P, X), m = P.lipSealM + 0.037; // kleiner Versatz: keine Kanten-Koinzidenz mit Kammerwänden
+    out.push(toManifold(lipGeo(Object.assign({}, P, { lipWidth: P.lipWidth + 2 * m, lipThick: P.lipThick + 2 * m, lipLen: P.lipLen + m }), Object.assign({}, F, { root: F.ue + m }), q)));
+  }
+  return out;
+}
+// Bereiche, die Dichtflächen meiden (Abstand gegen Kanten-/Punktberührungen): Schaufel (+0,4), Kanäle (+0,35), Schwanzschnitt, Nasenspitze
+function sealKeepOut(P, X, q, F) {
+  const zt = tailCut(P, X), k = [M.cube([400, 400, 200]).translate([-200, -200, zt + 1.237 - 200]), M.cube([400, 400, 200]).translate([-200, -200, X.z1 - 1.537])];
+  if (P.lip) k.push(toManifold(lipGeo(Object.assign({}, P, { lipWidth: P.lipWidth + 0.8, lipThick: P.lipThick + 0.8, lipLen: P.lipLen + 0.8 }), Object.assign({}, F, { root: F.ue + 4 }), q)));
+  for (const p of channelPaths(P, X)) k.push(toManifold(slotTubeGeo(p, P.chanDia / 2 + 0.613, P.chanDia / 2 + 0.613, 23)));
+  return M.union(k);
+}
 function buildInner(P, X, q) {
   const info = {};
   const E = toManifold(envelopeGeo(X, q));
@@ -737,6 +801,11 @@ function buildInner(P, X, q) {
   const paths = channelPaths(P, X), rc = P.chanDia / 2;
   // Schwanzspitze plan abschneiden (siehe tailCut)
   const zt = tailCut(P, X); info.tailTrim = zt - X.z0; if (zt > X.z0 + 0.05) body = body.trimByPlane([0, 0, 1], zt);
+  const sR = sealRegions(P, X, q);
+  if (sR.length && P.sealH > 0.01) { // erhabene Dichtflächen: dünne Schicht außerhalb der Hüllkurve; Schaufel selbst bleibt frei
+    const raised = toManifold(envelopeGeo(X, q, P.sealH)).subtract(toManifold(envelopeGeo(X, q, -0.4))).intersect(M.union(sR)).subtract(sealKeepOut(P, X, q, F)); // überlappt 0,4 mm ins Innere → keine deckungsgleichen Flächen
+    body = M.union([body, raised]);
+  }
   info.dispVol = body.volume();
   const winPolys = P.chambers ? windowPolys(P, X) : [], wx0 = X.xc - P.W, wx1 = X.xc + P.W, cuts = [];
   info.chamberVol = 0;
@@ -750,7 +819,7 @@ function buildInner(P, X, q) {
   }
   let inner = body.subtract(M.union(cuts));
   info.innerVol = inner.volume(); info.innerArea = inner.surfaceArea();
-  if (P.colorOn || sealOn(P)) { inner = inner.asOriginal(); info.innerID = inner.originalID(); info.pieces = colorZones(P, X, q, inner, F); }
+  if (P.colorOn || sealOn(P)) { inner = inner.asOriginal(); info.innerID = inner.originalID(); info.pieces = colorZones(P, X, q, inner, F); info.innerM = inner; }
   info.winPolys = winPolys; info.paths = paths; info.F = F;
   return { inner, E, info };
 }
@@ -937,7 +1006,8 @@ function buildAll(P, quality = 'norm') {
   const t0 = performance.now();
   const A = buildInner(P, X, q);
   const B = buildTool(P, X, q);
-  const col = (P.colorOn || sealOn(P)) && A.info.pieces ? assembleColored(A.info.pieces, A.info.innerID) : null;
+  let col = (P.colorOn || sealOn(P)) && A.info.pieces ? assembleColored(A.info.pieces, A.info.innerID) : null;
+  if (col && !closedMesh(col.geo)) col = classifyColored(P, X, A.info.innerM, quality === 'export'); // Ersatz: feines Netz, Zone je Dreieck analytisch
   const res = { P, X, q: quality, info: Object.assign({}, A.info, { tool: B.info }), innerGeo: col ? col.geo : toGeo(A.inner.simplify(0.002)), toolGeo: toGeo(B.tool.simplify(0.002)), shellGeos: shellPreview(P, X, q) };
   res.innerOK = closedMesh(res.innerGeo); res.toolOK = closedMesh(res.toolGeo);
   if (col) {
@@ -945,7 +1015,7 @@ function buildAll(P, quality = 'norm') {
     res.triZone = col.triZone; res.zonesUsed = used;
     if (quality === 'export') res.pieceGeos = A.info.pieces.map(([zn, m]) => ({ zn, geo: toGeo(m) }));
   }
-  delete res.info.pieces;
+  delete res.info.pieces; delete res.info.innerM;
   freeAll();
   res.ms = performance.now() - t0;
   return res;
@@ -1096,7 +1166,7 @@ function syncUI() {
     else if (it.t === 'sel') el.value = String(P[k]); else if (it.t === 'col') el.value = P[k]; else el.checked = !!P[k];
     const ni = el.closest('.row').querySelector('i'); if (ni) ni.textContent = notes[k] || '';
   }
-  const vis = { chamberScale: P.chambers, lipLen: P.lip, lipWidth: P.lip, lipThick: P.lip, lipAngle: P.lip, lipShape: P.lip,  idxH: P.idx && P.lip, reliefH: P.reliefs, colInner: !P.colorOn, seal: P.screws, sealW: P.screws && P.seal, sealD: P.screws && P.seal, colSeal: P.screws && P.seal, colPreset: P.colorOn, colBack: P.colorOn, colFlank: P.colorOn, colBelly: P.colorOn, colStripe: P.colorOn && P.stripes > 0, colEye: P.colorOn, colLip: P.colorOn && P.lip, splitBack: P.colorOn, splitBelly: P.colorOn, stripes: P.colorOn, stripeW: P.colorOn && P.stripes > 0, idx: P.lip, cutClear: P.lip, rim: P.plenum > 0 };
+  const vis = { chamberScale: P.chambers, lipLen: P.lip, lipWidth: P.lip, lipThick: P.lip, lipAngle: P.lip, lipShape: P.lip,  idxH: P.idx && P.lip, reliefH: P.reliefs, colInner: !P.colorOn, seal: P.screws, sealW: P.screws && P.seal, sealD: P.screws && P.seal, colSeal: P.screws && P.seal, seam: P.screws && P.seal, seamW: P.screws && P.seal && P.seam, sealH: P.screws && P.seal && (P.seam || (P.lipSeal && P.lip)), lipSeal: P.screws && P.seal && P.lip, lipSealM: P.screws && P.seal && P.lip && P.lipSeal, colPreset: P.colorOn, colBack: P.colorOn, colFlank: P.colorOn, colBelly: P.colorOn, colStripe: P.colorOn && P.stripes > 0, colEye: P.colorOn, colLip: P.colorOn && P.lip, splitBack: P.colorOn, splitBelly: P.colorOn, stripes: P.colorOn, stripeW: P.colorOn && P.stripes > 0, idx: P.lip, cutClear: P.lip, rim: P.plenum > 0 };
   for (const k in vis) { const r = document.querySelector(`.row[data-k="${k}"]`); if (r) r.style.display = vis[k] ? '' : 'none'; }
   $('bUndo').disabled = hist.length < 2; $('bRedo').disabled = !fut.length;
   matShell.color.set(P.shellColor); matInner.color.set(P.colInner || '#ff7a1a');
