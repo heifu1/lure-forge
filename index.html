@@ -301,6 +301,10 @@ const SCHEMA = [
   { sec: 'Schraubenlöcher', open: false, items: [
     { k: 'screws', l: 'Schraubenlöcher (das vordere Loch bleibt immer – Auge)', t: 'chk', d: false },
     { k: 'boreDia', l: 'Kernloch-Ø', t: 'rng', min: 1.2, max: 4, s: 0.1, d: 2.4, u: 'mm', dp: 1 },
+    { k: 'seal', l: 'TPU-Dichtung in den Senkungen (AMS)', t: 'chk', d: true },
+    { k: 'sealD', l: 'TPU-Schichtdicke unter der Senkung', t: 'rng', min: 0.4, max: 2.5, s: 0.1, d: 1.2, u: 'mm', dp: 1 },
+    { k: 'sealW', l: 'TPU-Rand über die Senkung hinaus', t: 'rng', min: 0, max: 2, s: 0.1, d: 0.6, u: 'mm', dp: 1 },
+    { k: 'colSeal', l: 'Farbe TPU', t: 'col', d: '#222326' },
     { k: 'cskDia', l: 'Senkung-Ø (90°)', t: 'rng', min: 3, max: 12, s: 0.1, d: 8, u: 'mm', dp: 1 },
     { k: 'boreDepth', l: 'Bohrtiefe ab Oberfläche', t: 'rng', min: 3, max: 14, s: 0.1, d: 7, u: 'mm', dp: 1 },
   ]},
@@ -364,11 +368,14 @@ const DECOR = { // max. 4 Filamente (1 AMS): Streifen = Rückenfarbe, Schaufel =
   weissfisch: ['#3a4a5a', '#c8d0d8', '#ffffff', '#3a4a5a', '#e04020', '#ffffff', 0],
   forelle: ['#4a5a3a', '#c9b98a', '#f4ece0', '#4a5a3a', '#4a5a3a', '#f4ece0', 0],
 };
-const ZONES = [['colBack', 'Rücken'], ['colFlank', 'Flanke'], ['colBelly', 'Bauch'], ['colStripe', 'Streifen'], ['colEye', 'Auge'], ['colLip', 'Schaufel']];
+const ZONES = [['colBack', 'Rücken'], ['colFlank', 'Flanke'], ['colBelly', 'Bauch'], ['colStripe', 'Streifen'], ['colEye', 'Auge'], ['colLip', 'Schaufel'], ['colSeal', 'Dichtung (TPU)'], ['colInner', 'Innenteil']];
+const sealOn = P => !!(P.screws && P.seal);
 // AMS-Belegung: gleiche Farben teilen sich einen Slot; Reihenfolge wie die Zonen
 function amsSlots(P, used) {
   const slots = [], zoneSlot = [];
-  ZONES.forEach(([k], z) => { if (used && !used[z]) { zoneSlot.push(0); return; } const c = String(P[k]).toLowerCase(); let i = slots.findIndex(s => s.c === c); if (i < 0) { slots.push({ c, names: [] }); i = slots.length - 1; } slots[i].names.push(ZONES[z][1]); zoneSlot.push(i + 1); });
+  const zoneSlotArr = new Array(ZONES.length).fill(0);
+  [7, 0, 1, 2, 3, 4, 5, 6].forEach(z => { const k = ZONES[z][0]; if (used && !used[z]) { return; } const c = String(P[k]).toLowerCase() + (z === 6 ? '|tpu' : ''); let i = slots.findIndex(s => s.c === c); if (i < 0) { slots.push({ c, col: String(P[k]), names: [], tpu: z === 6 }); i = slots.length - 1; } slots[i].names.push(ZONES[z][1]); zoneSlotArr[z] = i + 1; });
+  zoneSlot.push(...zoneSlotArr);
   return { slots, zoneSlot };
 }
 function defaults() { const P = {}; for (const k in ITEM) P[k] = ITEM[k].d; return P; }
@@ -649,7 +656,21 @@ function colorZones(P, X, q, inner, F) {
   const z0 = X.z0 - 3, z1 = X.z1 + Math.max(10, P.lipLen + 8), xa = X.xc - P.W - 5, xb = X.xc + P.W + 5;
   const line = (z, f) => { const st = stationAt(X.iz(clamp(z, X.z0, X.z1 - 0.5))), yB = X.y(st[1]), yT = X.y(st[2]); return yB + (yT - yB) * f; };
   const band = (fLo, fHi) => { const rings = []; for (let z = z0; z <= z1 + 1e-6; z += 1.5) { const y0 = fLo === null ? -60 : line(z, fLo), y1 = fHi === null ? 120 : line(z, fHi); rings.push([[xa, y0, z], [xb, y0, z], [xb, y1, z], [xa, y1, z]]); } return toManifold(loftRings(rings)); };
-  const solids = []; // Priorität: Schaufel, Auge, Streifen, Rücken, Bauch, Rest = Flanke
+  const solids = []; // Priorität: Dichtung (TPU), Schaufel, Auge, Streifen, Rücken, Bauch, Rest = Flanke
+  if (sealOn(P)) { // TPU-Dichtung: Schicht der Dicke sealD unter dem Senkkegel (+ schmaler Rand) – Schraubenkopf presst die Hülle darauf
+    const rs = [], wins = P.chambers ? windowPolys(P, X) : [];
+    const dist2 = (q, poly) => { let m = Infinity; for (let i = 0; i < poly.length; i++) { const a = poly[i], b = poly[(i + 1) % poly.length], dz = b[0] - a[0], dy = b[1] - a[1], t = clamp(((q[0] - a[0]) * dz + (q[1] - a[1]) * dy) / (dz * dz + dy * dy || 1), 0, 1); m = Math.min(m, Math.hypot(q[0] - a[0] - t * dz, q[1] - a[1] - t * dy)); } return m; };
+    for (const s of holePts(P, X)) {
+      const rb = P.boreDia / 2, R = P.cskDia / 2, dcs = R - rb, sh = P.sealD * Math.SQRT2;
+      const dw = wins.reduce((m, w) => Math.min(m, dist2([s.z, s.y], w)), Infinity), Rz = Math.max(R + 0.05, Math.min(R + P.sealW, dw - 0.5)); // Abstand zu den Kammern halten
+      for (const sg of [1, -1]) {
+        const cone = M.cylinder(dcs + 2 + sh, rb, R + 2, 64).rotate([0, sg > 0 ? 90 : -90, 0]).translate([X.xc + sg * (s.xs - dcs - sh), s.y, s.z]);
+        rs.push(cone.intersect(cylX(X.xc + sg * (s.xs - dcs - sh - 1), X.xc + sg * (s.xs + 2), Rz, Rz, s.y, s.z, 64)));
+      }
+    }
+    solids.push([6, M.union(rs)]);
+  }
+  if (!P.colorOn) { const pieces = []; let rest = inner; for (const [zn, S] of solids) { const [pc, rs2] = rest.split(S); rest = rs2; if (!pc.isEmpty()) pieces.push([zn, pc]); } if (!rest.isEmpty()) pieces.push([7, rest]); return pieces; }
   if (P.lip) solids.push([5, toManifold(lipGeo(Object.assign({}, P, { lipWidth: P.lipWidth + 0.1, lipThick: P.lipThick + 0.1, lipLen: P.lipLen + 0.1 }), Object.assign({}, F, { root: F.ue + 0.05 }), q))]);
   { const hs = holePts(P, X), e = hs.reduce((a, b) => (b.z > a.z ? b : a), hs[0]); if (e) solids.push([4, cylX(xa, xb, P.cskDia / 2 + 1.2, P.cskDia / 2 + 1.2, e.y, e.z, 48)]); }
   if (P.stripes > 0) {
@@ -729,7 +750,7 @@ function buildInner(P, X, q) {
   }
   let inner = body.subtract(M.union(cuts));
   info.innerVol = inner.volume(); info.innerArea = inner.surfaceArea();
-  if (P.colorOn) { inner = inner.asOriginal(); info.innerID = inner.originalID(); info.pieces = colorZones(P, X, q, inner, F); }
+  if (P.colorOn || sealOn(P)) { inner = inner.asOriginal(); info.innerID = inner.originalID(); info.pieces = colorZones(P, X, q, inner, F); }
   info.winPolys = winPolys; info.paths = paths; info.F = F;
   return { inner, E, info };
 }
@@ -916,11 +937,11 @@ function buildAll(P, quality = 'norm') {
   const t0 = performance.now();
   const A = buildInner(P, X, q);
   const B = buildTool(P, X, q);
-  const col = P.colorOn && A.info.pieces ? assembleColored(A.info.pieces, A.info.innerID) : null;
+  const col = (P.colorOn || sealOn(P)) && A.info.pieces ? assembleColored(A.info.pieces, A.info.innerID) : null;
   const res = { P, X, q: quality, info: Object.assign({}, A.info, { tool: B.info }), innerGeo: col ? col.geo : toGeo(A.inner.simplify(0.002)), toolGeo: toGeo(B.tool.simplify(0.002)), shellGeos: shellPreview(P, X, q) };
   res.innerOK = closedMesh(res.innerGeo); res.toolOK = closedMesh(res.toolGeo);
   if (col) {
-    const used = [0, 0, 0, 0, 0, 0]; for (const z of col.triZone) used[z] = 1;
+    const used = [0, 0, 0, 0, 0, 0, 0, 0]; for (const z of col.triZone) used[z] = 1;
     res.triZone = col.triZone; res.zonesUsed = used;
     if (quality === 'export') res.pieceGeos = A.info.pieces.map(([zn, m]) => ({ zn, geo: toGeo(m) }));
   }
@@ -1075,7 +1096,7 @@ function syncUI() {
     else if (it.t === 'sel') el.value = String(P[k]); else if (it.t === 'col') el.value = P[k]; else el.checked = !!P[k];
     const ni = el.closest('.row').querySelector('i'); if (ni) ni.textContent = notes[k] || '';
   }
-  const vis = { chamberScale: P.chambers, lipLen: P.lip, lipWidth: P.lip, lipThick: P.lip, lipAngle: P.lip, lipShape: P.lip,  idxH: P.idx && P.lip, reliefH: P.reliefs, colInner: !P.colorOn, colPreset: P.colorOn, colBack: P.colorOn, colFlank: P.colorOn, colBelly: P.colorOn, colStripe: P.colorOn && P.stripes > 0, colEye: P.colorOn, colLip: P.colorOn && P.lip, splitBack: P.colorOn, splitBelly: P.colorOn, stripes: P.colorOn, stripeW: P.colorOn && P.stripes > 0, idx: P.lip, cutClear: P.lip, rim: P.plenum > 0 };
+  const vis = { chamberScale: P.chambers, lipLen: P.lip, lipWidth: P.lip, lipThick: P.lip, lipAngle: P.lip, lipShape: P.lip,  idxH: P.idx && P.lip, reliefH: P.reliefs, colInner: !P.colorOn, seal: P.screws, sealW: P.screws && P.seal, sealD: P.screws && P.seal, colSeal: P.screws && P.seal, colPreset: P.colorOn, colBack: P.colorOn, colFlank: P.colorOn, colBelly: P.colorOn, colStripe: P.colorOn && P.stripes > 0, colEye: P.colorOn, colLip: P.colorOn && P.lip, splitBack: P.colorOn, splitBelly: P.colorOn, stripes: P.colorOn, stripeW: P.colorOn && P.stripes > 0, idx: P.lip, cutClear: P.lip, rim: P.plenum > 0 };
   for (const k in vis) { const r = document.querySelector(`.row[data-k="${k}"]`); if (r) r.style.display = vis[k] ? '' : 'none'; }
   $('bUndo').disabled = hist.length < 2; $('bRedo').disabled = !fut.length;
   matShell.color.set(P.shellColor); matInner.color.set(P.colInner || '#ff7a1a');
@@ -1316,7 +1337,7 @@ function renderCard() {
     <h3>Tarierung (${P_.water === 'salt' ? 'Salzwasser' : 'Süßwasser'}, Ø ${fmt(+P_.ballDia, 1)} mm ${BALLS[P_.ballMat][0]} à ${fmt(ph.mBall, 2)} g)</h3>
     <table class="tara">${ph.rows.map(r => `<tr><td>${esc(r[0])}</td><td class="n">${fmt(r[1], 1)} g</td><td class="n">${r[2]} Kugeln</td></tr>`).join('')}</table>
     <p class="note">Rechnerischer Startwert – Feintarierung im Wasserglas, bevor die Hülle verschraubt wird.</p>
-    ${P_.colorOn && R.zonesUsed ? (() => { const a = amsSlots(P_, R.zonesUsed); return `<h3>AMS-Belegung</h3><table class="tara">${a.slots.map((s2, i) => `<tr><td><span style="display:inline-block;width:11px;height:11px;border-radius:2px;margin-right:7px;vertical-align:-1px;background:${s2.c};border:1px solid rgba(240,240,250,.35)"></span>Filament ${i + 1}</td><td class="n">${esc(s2.names.join(', '))}</td></tr>`).join('')}</table>${a.slots.length > 4 ? '<p class="note" style="color:var(--warn)">Mehr als 4 Farben – ein AMS reicht nicht, gleiche Farben zusammenlegen oder 2. AMS.</p>' : ''}`; })() : ''}
+    ${(P_.colorOn || sealOn(P_)) && R.zonesUsed ? (() => { const a = amsSlots(P_, R.zonesUsed); return `<h3>AMS-Belegung</h3><table class="tara">${a.slots.map((s2, i) => `<tr><td><span style="display:inline-block;width:11px;height:11px;border-radius:2px;margin-right:7px;vertical-align:-1px;background:${s2.col};border:1px solid rgba(240,240,250,.35)"></span>Filament ${i + 1}${s2.tpu ? ' (TPU)' : ''}</td><td class="n">${esc(s2.names.join(', '))}</td></tr>`).join('')}</table>${a.slots.length > 4 ? '<p class="note" style="color:var(--warn)">Mehr als 4 Farben – ein AMS reicht nicht, gleiche Farben zusammenlegen oder 2. AMS.</p>' : ''}`; })() : ''}
     <h3>Prüfliste</h3>
     <ul class="ck">${CK.out.map(i => `<li><em class="dot-${i[0]}"></em><span>${esc(i[1])}<small>${esc(i[2])}</small></span></li>`).join('')}</ul>
     ${CK.hints.length ? `<h3>Hinweise</h3><ul class="hints">${CK.hints.map(h => `<li>${esc(h)}</li>`).join('')}</ul>` : ''}`;
@@ -1367,7 +1388,7 @@ async function make3MF(name, g, map, color, paint) {
     const sl = paint.zoneSlot[paint.tz[i / 3]] || 1, pc = paintCode(sl);
     F.push(`<triangle v1="${ix[i]}" v2="${ix[i + 1]}" v3="${ix[i + 2]}" p1="${sl - 1}" paint_color="${pc}" slic3rpe:mmu_segmentation="${pc}"/>`);
   }
-  const mats = paint ? paint.slots.map((s, i) => `<base name="Filament ${i + 1} (${esc(s.names.join(', '))})" displaycolor="${s.c.toUpperCase()}FF"/>`).join('') : `<base name="${esc(name)}" displaycolor="${color}"/>`;
+  const mats = paint ? paint.slots.map((s, i) => `<base name="Filament ${i + 1} (${esc(s.names.join(', '))})" displaycolor="${s.col.toUpperCase()}FF"/>`).join('') : `<base name="${esc(name)}" displaycolor="${color}"/>`;
   const model = `<?xml version="1.0" encoding="UTF-8"?>\n<model unit="millimeter" xml:lang="de-DE" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02" xmlns:slic3rpe="http://schemas.slic3r.org/3mf/2017/06"><metadata name="Title">${esc(name)}</metadata>${paint ? '<metadata name="slic3rpe:MmPaintingVersion">1</metadata>' : ''}<resources><basematerials id="1">${mats}</basematerials><object id="2" type="model" name="${esc(name)}" pid="1" pindex="0"><mesh><vertices>${V.join('')}</vertices><triangles>${F.join('')}</triangles></mesh></object></resources><build><item objectid="2"/></build></model>`;
   return zip([['[Content_Types].xml', enc.encode('<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/></Types>')],
     ['_rels/.rels', enc.encode('<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Target="/3D/3dmodel.model" Id="rel0" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/></Relationships>')],
@@ -1396,9 +1417,9 @@ async function exportZip() {
     const files = [
       [`${slug()}_Innen.stl`, stl(Rg.innerGeo, ID)],
       [`${slug()}_Werkzeug_Platte.stl`, stl(Rg.toolGeo, ID)],
-      [`${slug()}_Innen${Rg.triZone ? '_mehrfarbig' : ''}.3mf`, await make3MF('Innenteil', Rg.innerGeo, ID, String(P.colInner || '#ff7a1a').toUpperCase() + 'FF', Rg.triZone ? Object.assign({ tz: Rg.triZone }, amsSlots(P, Rg.zonesUsed)) : null)],
+      [`${slug()}_Innen${Rg.triZone ? (P.colorOn ? '_mehrfarbig' : '_mit_TPU') : ''}.3mf`, await make3MF('Innenteil', Rg.innerGeo, ID, String(P.colInner || '#ff7a1a').toUpperCase() + 'FF', Rg.triZone ? Object.assign({ tz: Rg.triZone }, amsSlots(P, Rg.zonesUsed)) : null)],
       [`${slug()}_Werkzeug_Platte.3mf`, await make3MF('Werkzeug', Rg.toolGeo, (x, y, z) => [y, z, x], '#6D8F99FF')],
-      ...(Rg.pieceGeos ? (() => { const a = amsSlots(P, Rg.zonesUsed); return Rg.pieceGeos.map(pg => [`Innen_Farbteile/Filament${a.zoneSlot[pg.zn]}_${ZONES[pg.zn][1].replace('ü', 'ue')}.stl`, stl(pg.geo, ID)]); })() : []),
+      ...(Rg.pieceGeos ? (() => { const a = amsSlots(P, Rg.zonesUsed); return Rg.pieceGeos.map(pg => [`Innen_Farbteile/Filament${a.zoneSlot[pg.zn]}_${ZONES[pg.zn][1].replace('ü', 'ue').replace(/[^A-Za-z0-9_-]+/g, '_').replace(/_+$/, '')}.stl`, stl(pg.geo, ID)]); })() : []),
       ['Bauanleitung.html', enc.encode(guideHTML(true))], ['parameter.json', enc.encode(JSON.stringify(P, null, 2))]];
     stat('ZIP wird komprimiert …'); await tick();
     const z = await zip(files);
@@ -1433,10 +1454,10 @@ function guideHTML(standalone) {
   <li>Bleikugeln in die Kammern legen und im Wasserglas austarieren: Startwerte ${ph.rows.map(r => `${r[0]}: ${r[2]} Kugeln`).join(' · ')}. Kugeln mit einem Tropfen Kleber oder Silikon fixieren.</li>
   <li>Hüllenhälften aufsetzen${P_.screws ? ' und durch die Senkungen verschrauben' : ' und verkleben'}, Trennnaht und Schaufel-Durchtritt mit Epoxid abdichten.</li>
   <li>${P_.colorOn ? 'Drillinge montieren' : 'Bemalen/Lackieren, Drillinge montieren'}, Lauf testen.</li></ol>
-  ${P_.colorOn && R.zonesUsed ? (() => { const a = amsSlots(P_, R.zonesUsed); return `<h2>Mehrfarbdruck (AMS)</h2>
+  ${(P_.colorOn || sealOn(P_)) && R.zonesUsed ? (() => { const a = amsSlots(P_, R.zonesUsed); return `<h2>Mehrfarbdruck (AMS)</h2>
   <p><b>${slug()}_Innen_mehrfarbig.3mf</b> in Bambu Studio / OrcaSlicer (oder PrusaSlicer) öffnen – die Farbzonen sind als Bemalung hinterlegt. Den Filament-Slots diese Farben zuweisen:</p>
-  <table><tr><th>Filament</th><th>Farbe</th><th>Zonen</th></tr>${a.slots.map((s2, i) => `<tr><td>${i + 1}</td><td><span style="display:inline-block;width:14px;height:14px;background:${s2.c};border:1px solid #999;vertical-align:-2px"></span> ${s2.c}</td><td>${esc(s2.names.join(', '))}</td></tr>`).join('')}</table>
-  <p>Alternativ: die Dateien im Ordner <i>Innen_Farbteile</i> gemeinsam als <i>ein</i> Objekt mit mehreren Teilen laden und jedem Teil sein Filament zuweisen.</p>`; })() : ''}
+  <table><tr><th>Filament</th><th>Farbe</th><th>Zonen</th></tr>${a.slots.map((s2, i) => `<tr><td>${i + 1}</td><td><span style="display:inline-block;width:14px;height:14px;background:${s2.col};border:1px solid #999;vertical-align:-2px"></span> ${s2.col}${s2.tpu ? ' · <b>TPU</b>' : ''}</td><td>${esc(s2.names.join(', '))}</td></tr>`).join('')}</table>
+  ${a.slots.some(x => x.tpu) ? '<p><b>TPU-Dichtung:</b> Den TPU-Slot mit TPU (z. B. 95A) belegen – bei Bambu am besten über die externe Spule bzw. ein TPU-taugliches AMS. Die Senkungen bestehen dann aus TPU; der Schraubenkopf presst die Hülle darauf und dichtet das Loch ab.</p>' : ''}<p>Alternativ: die Dateien im Ordner <i>Innen_Farbteile</i> gemeinsam als <i>ein</i> Objekt mit mehreren Teilen laden und jedem Teil sein Filament zuweisen.</p>`; })() : ''}
   <h2>Werkzeug-Daten</h2><p>Platte ${fmt(T.Wp, 0)} × ${fmt(T.Lp, 0)} × ${fmt(P_.plateT, 1)} mm, Vakuumkammer ${fmt(P_.plenum, 1)} mm tief (Rand ${fmt(P_.rim, 1)} mm), ${T.holes} Bohrungen Ø ${fmt(P_.vacDia, 1)} mm im Raster ${fmt(P_.vacPitch, 1)} mm, Sockel ${fmt(P_.pedH, 1)} mm mit ${fmt(P_.draft, 1)}° Formschräge, Formabstand ${fmt(P_.formGap, 1)} mm.</p>`;
   return standalone ? `<!DOCTYPE html><html lang="de"><head><meta charset="utf-8"><title>Lure Forge – Bauanleitung</title><style>body{font:14px/1.5 system-ui,sans-serif;max-width:820px;margin:30px auto;padding:0 16px;color:#151a18}table{border-collapse:collapse;width:100%}td,th{border-bottom:1px solid #ccd;padding:4px 6px;text-align:left}.n{text-align:right}h2{margin-top:22px}</style></head><body>${body}<p style="color:#777;font-size:12px">Zum PDF: Datei im Browser öffnen → Drucken → „Als PDF speichern“.</p></body></html>` : body;
 }
